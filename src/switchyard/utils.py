@@ -8,6 +8,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -87,6 +88,13 @@ def find_free_port(
     raise RuntimeError(f"no free TCP ports found in {start}-{end}")
 
 
+def track_child(process: subprocess.Popen) -> None:
+    # One waiter owns this exact Popen, never another session's PID. Popen.wait
+    # serializes waitpid internally. Daemon waiters do not keep a CLI alive,
+    # and an idle MCP parent reaps exits without waiting for its next request.
+    threading.Thread(target=process.wait, name=f"switchyard-wait-{process.pid}", daemon=True).start()
+
+
 def pid_running(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
@@ -99,45 +107,75 @@ def pid_running(pid: int | None) -> bool:
     return True
 
 
-def process_command_contains(pid: int, expected: str | None) -> bool:
-    if not expected or not pid_running(pid):
-        return False
+def process_identity(pid: int) -> str:
+    # All runtime children start a new session. Command lines can legitimately
+    # change after exec, but a session leader's PID and start time stay fixed.
     try:
+        if pid <= 0 or os.getpgid(pid) != pid:
+            return ""
         result = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
+            ["ps", "-ww", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+            env={"PATH": os.defpath, "LC_ALL": "C", "TZ": "UTC"},
             text=True,
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=False,
         )
-    except Exception:
+    except OSError:
+        return ""
+    # A proxy in a different process cannot reap a backend zombie itself.
+    fields = result.stdout.strip().split(maxsplit=1)
+    if result.returncode or len(fields) != 2 or fields[0].startswith("Z"):
+        return ""
+    return f"{pid} {fields[1]}"
+
+
+def process_matches(record: dict[str, object]) -> bool:
+    """An argv match alone cannot distinguish a reused PID in another tree."""
+    pid = record.get("pid")
+    identity = record.get("process_identity")
+    return (
+        type(pid) is int and 0 < pid <= 2**31 - 1
+        and bool(identity) and pid_running(pid) and process_identity(pid) == identity
+    )
+
+
+def group_running(pid: int) -> bool:
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1:
         return False
-    return result.returncode == 0 and expected in result.stdout
-
-
-def stop_process_group(pid: int, timeout: float = 5.0) -> bool:
-    if not pid_running(pid):
+    if pid_running(pid):
         return True
+    # The session leader may have exited while a worker ignored SIGTERM.
     try:
-        os.killpg(pid, signal.SIGTERM)
+        os.killpg(pid, 0)
     except ProcessLookupError:
-        return True
-    except PermissionError:
         return False
+    except PermissionError:
+        return True
+    return True
 
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if not pid_running(pid):
+
+def stop_process_group(pid: int, *, identity: str, timeout: float = 5.0) -> bool:
+    for sig, grace in ((signal.SIGTERM, timeout), (signal.SIGKILL, 1.0)):
+        # A leader can disappear while waiting for TERM. Never escalate
+        # against a recycled PID or a group we can no longer identify.
+        if not identity or process_identity(pid) != identity:
+            return not group_running(pid)
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
             return True
-        time.sleep(0.1)
-
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        return False
-    return not pid_running(pid)
+        except PermissionError:
+            return False
+        deadline = time.monotonic() + grace
+        while group_running(pid):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        else:
+            return True
+    return False
 
 
 def tail_lines(path: Path, limit: int = 80) -> list[str]:

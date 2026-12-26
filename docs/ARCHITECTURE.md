@@ -63,7 +63,8 @@ Switchyard only stops processes it launched and recorded.
 
 The built-in proxy listens on one local port, usually `127.0.0.1:7331`.
 
-It routes by Host header:
+It uses the receiving proxy port and the Host header to select a runtime.
+For example, on port 7331 an incoming request might route as follows.
 
 ```txt
 web.feature-login.entropic.localhost:7331 -> 127.0.0.1:41000
@@ -72,6 +73,12 @@ web.feature-login.entropic.localhost:7331 -> 127.0.0.1:41000
 The proxy is intentionally simple in v0:
 
 - HTTP only.
+- Ambiguous routes fail closed. If multiple runtimes match the same host
+  on the same proxy port,
+  the proxy refuses to pick one. Compare their `where` results and choose
+  distinct project or branch slugs.
+- Uploads with a `Transfer-Encoding` header currently receive HTTP 501.
+  For a known-size body, send a `Content-Length` instead.
 - No TLS.
 - Not a full WebSocket proxy yet.
 
@@ -93,6 +100,13 @@ Example:
 ```
 
 This is useful for tools that hard-code `localhost:3000`.
+
+Managed checkout forwarders check the recorded backend process identity
+before and after connecting. A failed identity check returns HTTP 502.
+These checks cannot prove which process owns the listening socket. If the
+original process stays alive but releases its port, another listener can
+receive requests. Stop using the mapping and verify the listener before
+sending more traffic.
 
 ## Adapter Roadmap
 

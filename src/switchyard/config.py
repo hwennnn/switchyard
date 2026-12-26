@@ -82,7 +82,7 @@ def validate_env_path(value: str) -> str:
         raise ValueError(f"invalid env path: {value!r}")
     if path.is_absolute():
         raise ValueError(f"env path must be relative: {value}")
-    if value in {".", ".."} or any(part in {"", ".", ".."} for part in path.parts):
+    if not path.parts or ".." in path.parts or any(part.lower() == ".git" for part in path.parts):
         raise ValueError(f"env path must stay inside the project: {value}")
     return value
 
@@ -128,6 +128,14 @@ def service_name_list(raw: object, key: str) -> list[str]:
     return [slugify(item) for item in raw]
 
 
+def validate_port(value: object, key: str) -> int:
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    if type(value) is not int or not 1 <= value <= 65535:
+        raise ValueError(f"{key} must be an integer between 1 and 65535")
+    return value
+
+
 def load_config(path: Path) -> ProjectConfig:
     path = path.resolve()
     with path.open("rb") as handle:
@@ -145,6 +153,14 @@ def load_config(path: Path) -> ProjectConfig:
     services_raw = raw.get("services", {})
     profiles_raw = raw.get("profiles", {})
 
+    for key, table in (("env", env_raw), ("proxy", proxy_raw), ("ports", ports_raw)):
+        if not isinstance(table, dict):
+            raise ValueError(f"[{key}] must be a table")
+    start = validate_port(ports_raw.get("start", 41000), "[ports].start")
+    end = validate_port(ports_raw.get("end", 49999), "[ports].end")
+    if start > end:
+        raise ValueError("[ports].start must be less than or equal to [ports].end")
+
     if not isinstance(services_raw, dict) or not services_raw:
         raise ValueError("at least one [services.<name>] table is required")
 
@@ -153,15 +169,15 @@ def load_config(path: Path) -> ProjectConfig:
         if not isinstance(service_raw, dict):
             raise ValueError(f"[services.{name_key}] must be a table")
         command = service_raw.get("command")
-        if not command:
+        if not isinstance(command, str) or not command.strip():
             raise ValueError(f"[services.{name_key}] command is required")
         service_name = slugify(str(name_key))
         if service_name in services:
             raise ValueError(f"service names collide after slugging: {name_key}")
         services[service_name] = ServiceConfig(
             name=service_name,
-            command=str(command),
-            port=int(service_raw["port"]) if "port" in service_raw else None,
+            command=command,
+            port=validate_port(service_raw["port"], f"[services.{name_key}].port") if "port" in service_raw else None,
             host=validate_loopback_host(service_raw.get("host", "127.0.0.1"), f"[services.{name_key}].host"),
             health=str(service_raw["health"]) if "health" in service_raw else None,
             env=env_table(service_raw.get("env", {}), f"[services.{name_key}.env]"),
@@ -197,13 +213,10 @@ def load_config(path: Path) -> ProjectConfig:
         ),
         proxy=ProxyConfig(
             host=validate_loopback_host(proxy_raw.get("host", "127.0.0.1"), "[proxy].host"),
-            port=int(proxy_raw.get("port", 7331)),
+            port=validate_port(proxy_raw.get("port", 7331), "[proxy].port"),
             tld=str(proxy_raw.get("tld", "localhost")).strip("."),
         ),
-        ports=PortsConfig(
-            start=int(ports_raw.get("start", 41000)),
-            end=int(ports_raw.get("end", 49999)),
-        ),
+        ports=PortsConfig(start=start, end=end),
         services=services,
         profiles=profiles,
     )
@@ -227,8 +240,8 @@ def detect_default_service(root: Path) -> tuple[str, int]:
         except Exception:
             pass
     if (root / "manage.py").exists():
-        return "python manage.py runserver 127.0.0.1:{port}", 8000
-    return "python -m http.server {port}", 8000
+        return "python3 manage.py runserver 127.0.0.1:{port}", 8000
+    return "python3 -m http.server {port} --bind {host}", 8000
 
 
 def default_config_text(root: Path) -> str:

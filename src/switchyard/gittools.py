@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .config import ProjectConfig
+from .envsync import preflight_env_files, sync_env_files
+from .registry import Registry
 from .utils import command_exists, run
 
 
@@ -42,8 +45,8 @@ def branch_exists(repo: Path, branch: str) -> bool:
 
 def create_worktree(repo: Path, path: Path, branch: str, base: str | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and any(path.iterdir()):
-        raise GitError(f"worktree path already exists and is not empty: {path}")
+    if path.exists() and (not path.is_dir() or any(path.iterdir())):
+        raise GitError(f"worktree path already exists: {path}; choose an empty directory with --path")
     if branch_exists(repo, branch):
         args = ["git", "worktree", "add", str(path), branch]
     else:
@@ -53,6 +56,86 @@ def create_worktree(repo: Path, path: Path, branch: str, base: str | None = None
     result = run(args, cwd=repo, check=False)
     if result.returncode != 0:
         raise GitError(result.stderr.strip() or "git worktree add failed")
+
+
+def _git_common_dir(path: Path) -> Path | None:
+    result = run(["git", "rev-parse", "--git-common-dir"], cwd=path, check=False)
+    if result.returncode:
+        if any((parent / ".git").exists() for parent in (path, *path.parents)):
+            raise GitError(f"cannot verify Git repository at {path}")
+        return None
+    return (path / result.stdout.rstrip("\n")).resolve()
+
+
+def _verify_start_target(root: Path, path: Path, branch: str) -> None:
+    if not path.is_dir():
+        raise GitError(f"worktree does not exist: {path}; run `switchyard create {branch}` first")
+    common = _git_common_dir(root)
+    target_common = _git_common_dir(path)
+    if common is None and target_common is None:
+        return
+    if common != target_common or repo_root(path) != path:
+        raise GitError(f"not a worktree of {root}: {path}; check `git worktree list`")
+    # A copied .git file can point at another worktree's metadata. Check the
+    # project-side path as well as the candidate's own HEAD and common dir.
+    listing = run(["git", "worktree", "list", "--porcelain", "-z"], cwd=root, check=False)
+    if listing.returncode or f"worktree {path}" not in listing.stdout.split("\0"):
+        raise GitError(f"Git does not list {path} as a worktree of {root}; check `git worktree list`")
+    head = run(["git", "symbolic-ref", "--quiet", "HEAD"], cwd=path, check=False)
+    if head.returncode or head.stdout.rstrip("\n") != f"refs/heads/{branch}":
+        raise GitError(f"worktree {path} is not on branch {branch}; check `git worktree list`")
+
+
+def _exact_worktree(config: ProjectConfig, registry: Registry, branch: str) -> dict | None:
+    record = registry.get_worktree(config.root, branch)
+    if record and record["branch"] != branch:
+        raise ValueError(f"branch names collide after slugging: {record['branch']} and {branch}")
+    return record
+
+
+def resolve_branch_and_worktree(
+    config: ProjectConfig, registry: Registry, branch: str | None, cwd: Path, *, for_start: bool = False
+) -> tuple[str, Path]:
+    if branch is not None:
+        if not branch.strip():
+            raise ValueError("branch must not be blank")
+        record = _exact_worktree(config, registry, branch)
+        path = Path(record["path"]) if record else registry.default_worktree_path(config, branch)
+    else:
+        registered = registry.find_worktree_containing(cwd)
+        if registered and Path(registered[0]["root"]).resolve() == config.root:
+            record = registered[1]
+            branch, path = record["branch"], Path(record["path"])
+        else:
+            try:
+                branch = current_branch(config.root)
+            except GitError:
+                branch = "current"
+            # Omission selects this checkout, never another directory with a matching slug.
+            _exact_worktree(config, registry, branch)
+            return branch, config.root
+    path = path.resolve()
+    if for_start:
+        _verify_start_target(config.root, path, branch)
+    return branch, path
+
+
+def create_project_worktree(
+    config: ProjectConfig, registry: Registry, branch: str, path: Path,
+    base: str | None = None, force_env: bool = False,
+) -> list[str]:
+    _exact_worktree(config, registry, branch)
+    preflight_env_files(config.root, path, config.env)
+    create_worktree(config.root, path, branch, base)
+    # Git has created a real checkout. Keep it discoverable even if env sync is interrupted.
+    try:
+        registry.upsert_worktree(config, branch, path)
+    except Exception as exc:
+        raise GitError(f"created worktree at {path} but registration failed: {exc}") from exc
+    try:
+        return sync_env_files(config.root, path, config.env, force=force_env)
+    except Exception as exc:
+        raise GitError(f"registered worktree at {path} but env sync failed: {exc}; check env files before starting") from exc
 
 
 def status_short(cwd: Path) -> list[str]:

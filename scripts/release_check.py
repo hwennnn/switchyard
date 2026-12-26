@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -177,11 +178,11 @@ def check_public_docs() -> None:
     require("switchyard_create" in readme and "switchyard_list" in readme, "README should document MCP worktree tools")
     require("switchyard_checkout" in readme and "switchyard_uncheckout" in readme, "README should document MCP checkout tools")
     require("switchyard skill install" in readme, "README should document bundled skill install")
-    require("switchyard init [--dry-run] [--json]" in readme, "README should document machine-readable init")
+    require("switchyard init [--force] [--dry-run] [--json]" in readme, "README should document machine-readable init")
     require("switchyard doctor --json" in readme, "README should document machine-readable doctor")
     require("env_warnings" in readme, "README should document doctor env warnings")
     require("switchyard list [--json]" in readme, "README should document machine-readable worktree list")
-    require("switchyard logs [service] [--branch branch] [--json]" in readme, "README should document machine-readable logs")
+    require("switchyard logs [service] [--branch branch] [-n lines] [-f] [--json]" in readme, "README should document machine-readable logs")
     require("tool annotations" in readme, "README should document MCP tool annotations")
     require("MCP clients that prefer resources" in readme, "README should document MCP resources")
     require("switchyard://project/brief" in readme, "README should document project brief resource")
@@ -318,6 +319,9 @@ def check_public_docs() -> None:
     require((ROOT / ".github/workflows/release.yml").exists(), "release workflow missing")
     ci_workflow = read(".github/workflows/ci.yml")
     require("python-version: ${{ matrix.python-version }}" in ci_workflow, "CI workflow should test Python matrix")
+    require("branches: [main]" in ci_workflow and "ready_for_review" in ci_workflow, "CI must run on main and ready PRs")
+    require("github.event.pull_request.number || github.run_id" in ci_workflow, "CI should group only PR runs")
+    require("check_project_files()" in ci_workflow and "github.event.pull_request.draft" in ci_workflow, "draft PRs need lightweight checks")
     require("python scripts/release_check.py --skip-package" in ci_workflow, "CI workflow should run release smoke gate")
     require("permissions:\n  contents: read" in ci_workflow, "CI workflow should use read-only permissions")
     docs_workflow = read(".github/workflows/docs.yml")
@@ -367,9 +371,10 @@ def check_public_docs() -> None:
     require("testpypi_smoke_confirmed" in release_workflow, "release workflow should gate PyPI promotion on TestPyPI confirmation")
     require("TestPyPI install smoke" in release_workflow, "release workflow should install-smoke TestPyPI publish")
     testpypi_smoke = release_workflow.split("- name: TestPyPI install smoke", 1)[1].split("\n  publish-pypi:", 1)[0]
-    require("python -m pip install --no-cache-dir" in testpypi_smoke, "TestPyPI smoke should install the published package")
+    install_wheel = "python -m pip --isolated install --no-cache-dir --no-deps --only-binary=:all:"
+    require(install_wheel in testpypi_smoke, "TestPyPI smoke should install only the published wheel")
     require("--index-url https://test.pypi.org/simple/" in testpypi_smoke, "TestPyPI smoke should use the TestPyPI index")
-    require("--extra-index-url https://pypi.org/simple/" in testpypi_smoke, "TestPyPI smoke should allow PyPI dependency fallback")
+    require("--extra-index-url" not in release_workflow, "index smokes must not fall back to another registry")
     require("switchyard doctor --json" in testpypi_smoke, "TestPyPI smoke should validate installed doctor JSON")
     require("name = \"testpypi-smoke\"" in testpypi_smoke, "TestPyPI smoke should create a configured project")
     require("switchyard mcp config --json" in testpypi_smoke, "TestPyPI smoke should validate MCP config JSON")
@@ -386,30 +391,37 @@ def check_public_docs() -> None:
     require("Verify TestPyPI install before PyPI" in pypi_job, "PyPI job should verify TestPyPI before publishing")
     pre_pypi_smoke = pypi_job.split("- name: Verify TestPyPI install before PyPI", 1)[1].split("- name: Trusted Publisher claims", 1)[0]
     require("--index-url https://test.pypi.org/simple/" in pre_pypi_smoke, "pre-PyPI smoke should install from TestPyPI")
-    require("--extra-index-url https://pypi.org/simple/" in pre_pypi_smoke, "pre-PyPI smoke should include PyPI dependency fallback")
+    require(install_wheel in pre_pypi_smoke, "pre-PyPI smoke should install only the TestPyPI wheel")
     require("name = \"pre-pypi-smoke\"" in pre_pypi_smoke, "pre-PyPI smoke should create a configured project")
     require("sy --version" in pre_pypi_smoke, "pre-PyPI smoke should verify the sy console script")
     require("switchyard mcp smoke --json" in pre_pypi_smoke, "pre-PyPI smoke should verify MCP setup from TestPyPI")
     require("PyPI install smoke" in pypi_job, "PyPI job should install-smoke the public package after publishing")
     pypi_smoke = pypi_job.split("- name: PyPI install smoke", 1)[1]
-    require('python -m pip install --no-cache-dir "switchyard-dev==$version"' in pypi_smoke, "PyPI smoke should install from the public index")
+    require(install_wheel + " --index-url https://pypi.org/simple/" in pypi_smoke, "PyPI smoke should install from the public index")
     require("--index-url https://test.pypi.org/simple/" not in pypi_smoke, "PyPI smoke should not install from TestPyPI")
     require("name = \"pypi-smoke\"" in pypi_smoke, "PyPI smoke should create a configured project")
     require("sy --version" in pypi_smoke, "PyPI smoke should verify the sy console script")
     require("switchyard mcp smoke --json" in pypi_smoke, "PyPI smoke should verify MCP setup from the public package")
+    for smoke in (testpypi_smoke, pre_pypi_smoke, pypi_smoke):
+        require("--require-hashes -r verified-wheel.txt" in smoke, "index smoke must install the exact built wheel")
+    require('hashlib.sha256' in release_workflow and 'published == expected' in release_workflow,
+            "release must compare distribution digests")
+    before_publish = pypi_job.split("uses: pypa/gh-action-pypi-publish@", 1)[0]
+    require("INDEX_HOST: test.pypi.org" in before_publish and "run: *verify_distributions" in before_publish,
+            "promotion must verify TestPyPI files before publishing")
     require("environment: testpypi" in release_workflow, "release workflow should summarize TestPyPI environment claim")
     require("environment: pypi" in release_workflow, "release workflow should summarize PyPI environment claim")
     require("ref: $GITHUB_REF" in release_workflow, "release workflow should summarize trusted publisher ref claim")
     require('switchyard mcp --help | grep -F "[config|install|projects|smoke]"' in release_workflow, "release workflow should smoke optional MCP help usage")
     require('switchyard mcp --help | grep -F "commands:"' in release_workflow, "release workflow should smoke MCP help command section")
-    require('! switchyard mcp --help | grep -F "positional arguments:"' in release_workflow, "release workflow should reject required-looking MCP help")
-    require('! switchyard mcp --help | grep -F -- "--cwd"' in release_workflow, "release workflow should reject cwd in MCP help")
+    require('if switchyard mcp --help | grep -F "positional arguments:"; then exit 1; fi' in release_workflow, "release workflow should reject required-looking MCP help")
+    require('if switchyard mcp --help | grep -F -- "--cwd"; then exit 1; fi' in release_workflow, "release workflow should reject cwd in MCP help")
     require('switchyard mcp config --help | grep -F "usage: switchyard mcp config"' in release_workflow, "release workflow should smoke clean MCP config help")
-    require('! switchyard mcp config --help | grep -F "[config|install|projects|smoke]"' in release_workflow, "release workflow should reject parent usage in MCP config help")
-    require('! switchyard mcp config --help | grep -F -- "--cwd"' in release_workflow, "release workflow should reject cwd in MCP config help")
+    require('if switchyard mcp config --help | grep -F "[config|install|projects|smoke]"; then exit 1; fi' in release_workflow, "release workflow should reject parent usage in MCP config help")
+    require('if switchyard mcp config --help | grep -F -- "--cwd"; then exit 1; fi' in release_workflow, "release workflow should reject cwd in MCP config help")
     require('switchyard mcp install --help | grep -F "usage: switchyard mcp install"' in release_workflow, "release workflow should smoke clean MCP install help")
-    require('! switchyard mcp install --help | grep -F "[config|install|projects|smoke]"' in release_workflow, "release workflow should reject parent usage in MCP install help")
-    require('! switchyard mcp install --help | grep -F -- "--cwd"' in release_workflow, "release workflow should reject cwd in MCP install help")
+    require('if switchyard mcp install --help | grep -F "[config|install|projects|smoke]"; then exit 1; fi' in release_workflow, "release workflow should reject parent usage in MCP install help")
+    require('if switchyard mcp install --help | grep -F -- "--cwd"; then exit 1; fi' in release_workflow, "release workflow should reject cwd in MCP install help")
     require('smoke_project="$smoke_root/project"' in release_workflow, "release workflow should keep smoke project separate from state")
     require('export SWITCHYARD_HOME="$smoke_root/switchyard-home"' in release_workflow, "release workflow should isolate Switchyard state")
     require('export CODEX_HOME="$smoke_root/codex-home"' in release_workflow, "release workflow should isolate Codex config")
@@ -436,10 +448,12 @@ def check_public_docs() -> None:
     require("GITHUB_REF_TYPE" in release_workflow, "release workflow should require a tag ref")
     require("CHANGELOG.md must finalize" in release_workflow, "release workflow should require finalized changelog")
     require(
-        "python scripts/release_check.py --skip-package" not in release_workflow,
-        "release workflow should run package checks",
+        "main(export_dist=True)" in release_workflow and "python -m build" not in release_workflow,
+        "publish only distributions exported by the release gate",
     )
     for workflow_name, workflow_text in [("CI", ci_workflow), ("docs", docs_workflow), ("release", release_workflow)]:
+        require(workflow_text.count("timeout-minutes:") == workflow_text.count("runs-on:"),
+                f"{workflow_name} jobs must have timeouts")
         for floating_ref in ["@v4", "@v5", "@release/v1"]:
             require(floating_ref not in workflow_text, f"{workflow_name} workflow should pin actions instead of {floating_ref}")
     require(not (ROOT / "docs/COMPETITIVE_RESEARCH.md").exists(), "internal competitive research should not be public")
@@ -454,7 +468,7 @@ def check_security_docs() -> None:
         "127.0.0.1",
         "Does not expose services publicly",
         "Rejects proxy and service bind hosts",
-        "Checks recorded service commands",
+        "insufficient proof of ownership",
         "switchyard.toml",
     ]:
         require(needle in security, f"SECURITY.md missing {needle!r}")
@@ -592,6 +606,10 @@ def check_mcp_smoke() -> None:
     with tempfile.TemporaryDirectory(prefix="switchyard-release-mcp-") as temp:
         root = Path(temp)
         proxy_port = free_tcp_port()
+        service_port = free_tcp_port()
+        while service_port == proxy_port:
+            service_port = free_tcp_port()
+        command = shlex.quote(sys.executable) + " -m http.server {port} --bind {host}"
         run(["git", "init"], cwd=root)
         run(["git", "config", "user.email", "test@example.com"], cwd=root)
         run(["git", "config", "user.name", "Test User"], cwd=root)
@@ -608,8 +626,8 @@ def check_mcp_smoke() -> None:
                 port = {proxy_port}
 
                 [services.web]
-                command = "python -m http.server {{port}}"
-                port = 8000
+                command = {json.dumps(command)}
+                port = {service_port}
                 """
             )
         )
@@ -718,7 +736,15 @@ def check_mcp_smoke() -> None:
         require(not (root / "home").exists(), "read-only MCP context should not initialize Switchyard state")
 
         action_payload = read("tests/fixtures/mcp_action_smoke.jsonl") + "\n"
-        result = run([sys.executable, "-m", "switchyard", "mcp"], cwd=server_cwd, env=env, input_text=action_payload)
+        cli = [sys.executable, "-m", "switchyard"]
+        try:
+            result = run([*cli, "mcp"], cwd=server_cwd, env=env, input_text=action_payload)
+        finally:
+            # The fixture can fail before down. Its proxy outlives even a successful down.
+            try:
+                run([*cli, "down", "--branch", "feature/mcp"], cwd=root, env=env)
+            finally:
+                run([*cli, "proxy", "stop"], cwd=root, env=env)
         action_lines = [json.loads(line) for line in result.stdout.splitlines()]
         require(action_lines[0]["result"]["structuredContent"]["created"] is True, "MCP create failed")
         require(action_lines[1]["result"]["structuredContent"]["worktrees"][0]["branch"] == "feature/mcp", "MCP list failed")
@@ -775,6 +801,11 @@ def check_cli_json_smoke() -> None:
         require("[services.web]" in init_data["config_text"], "init dry run should include generated config")
         require("Commands should honor PORT/HOST" in init_data["config_text"], "init dry run should explain dynamic port contract")
         require(not (root / "switchyard.toml").exists(), "init dry run should not write switchyard.toml")
+        demo = workspace / "demo"
+        demo.mkdir()
+        run([sys.executable, "-m", "switchyard", "init"], cwd=demo, env=env)
+        result = run([sys.executable, "-m", "switchyard", "doctor", "--json"], cwd=demo, env=env)
+        require(json.loads(result.stdout)["services"] == ["web"], "fresh quick start should provide web")
         (root / "package.json").write_text('{"scripts":{"dev":"vite"}}')
         result = run([sys.executable, "-m", "switchyard", "init", "--dry-run", "--json"], cwd=root, env=env)
         package_init_data = json.loads(result.stdout)
@@ -965,7 +996,7 @@ def check_benchmark() -> None:
     ok("benchmark thresholds")
 
 
-def build_and_check_package() -> None:
+def build_and_check_package(*, export_dist: bool = False) -> None:
     with tempfile.TemporaryDirectory(prefix="switchyard-release-package-") as temp:
         root = Path(temp)
         venv_dir = root / "venv"
@@ -973,8 +1004,9 @@ def build_and_check_package() -> None:
         venv.EnvBuilder(with_pip=True).create(venv_dir)
         python = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         run([str(python), "-m", "pip", "install", "--upgrade", "pip", "build", "twine"], cwd=root)
-        run([str(python), "-m", "build", "--sdist", "--wheel", "--outdir", str(dist)], cwd=ROOT)
+        run([str(python), "-m", "build", "--outdir", str(dist)], cwd=ROOT)
         artifacts = list(dist.iterdir())
+        require(len(artifacts) == 2, "expected exactly two distributions")
         run([str(python), "-m", "twine", "check", *[str(path) for path in artifacts]], cwd=ROOT)
         require(any(path.suffix == ".whl" for path in artifacts), "wheel not built")
         require(any(path.name.endswith(".tar.gz") for path in artifacts), "sdist not built")
@@ -1007,17 +1039,24 @@ def build_and_check_package() -> None:
         venv.EnvBuilder(with_pip=True).create(console_venv)
         console_python = console_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         console_bin = console_venv / ("Scripts" if os.name == "nt" else "bin")
-        run([str(console_python), "-m", "pip", "install", str(wheel)], cwd=root)
+        # Keep a source checkout on PYTHONPATH from masking a broken wheel.
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env["PATH"] = str(console_bin) + os.pathsep + env.get("PATH", "")
+        env["SWITCHYARD_HOME"] = str(root / "home")
+        env["CODEX_HOME"] = str(root / "codex")
+        run([str(console_python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)], cwd=root, env=env)
         for command in ["switchyard", "sy"]:
             executable = console_bin / (f"{command}.exe" if os.name == "nt" else command)
-            result = run([str(executable), "--version"], cwd=root)
+            result = run([str(executable), "--version"], cwd=root, env=env)
             require(f"switchyard {project_version()}" in result.stdout, f"{command} console script version check failed")
-        install_dir = root / "install"
-        install_dir.mkdir()
-        run([str(python), "-m", "pip", "install", "--target", str(install_dir), str(wheel)], cwd=root)
-        env = os.environ.copy()
-        env["PYTHONPATH"] = str(install_dir)
-        env["SWITCHYARD_HOME"] = str(root / "home")
+        # Exercise both branch runtimes with the installed module, outside src.
+        run(
+            [str(console_python), "-c", "from e2e_smoke import main; raise SystemExit(main(None))"],
+            cwd=ROOT / "scripts",
+            env=env,
+        )
+        python = console_python
         result = run([str(python), "-m", "switchyard", "--version"], cwd=root, env=env)
         require(f"switchyard {project_version()}" in result.stdout, "installed package version check failed")
         smoke_project = root / "smoke-project"
@@ -1142,22 +1181,31 @@ def build_and_check_package() -> None:
         run([str(python), "-m", "switchyard", "skill", "install", "--target", str(skill_target)], cwd=root, env=env)
         require((skill_target / "switchyard" / "SKILL.md").exists(), "installed package could not install skill")
         require((skill_target / "switchyard" / "agents" / "openai.yaml").exists(), "installed package could not install skill agent config")
+        if export_dist:
+            # Fail if dist already exists so stale files cannot join the upload.
+            shutil.copytree(dist, ROOT / "dist")
     ok("package build, size, and install")
 
 
-def main() -> int:
+def check_project_files() -> None:
+    check_metadata()
+    check_public_docs()
+    check_security_docs()
+    check_skill()
+    check_examples()
+    check_no_internal_research()
+
+
+def main(*, export_dist: bool = False) -> int:
     parser = argparse.ArgumentParser(description="Run Switchyard release readiness checks.")
     parser.add_argument("--skip-package", action="store_true", help="Skip networked build/twine package checks.")
     args = parser.parse_args()
     if not shutil.which("git"):
         raise SystemExit("git is required")
+    if export_dist and args.skip_package:
+        parser.error("cannot export distributions with --skip-package")
     checks = [
-        check_metadata,
-        check_public_docs,
-        check_security_docs,
-        check_skill,
-        check_examples,
-        check_no_internal_research,
+        check_project_files,
         lambda: run([sys.executable, "-m", "compileall", "src"]) and ok("compile"),
         lambda: run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], env={**os.environ, "PYTHONPATH": "src"}) and ok("unit tests"),
         lambda: run([sys.executable, "scripts/e2e_smoke.py"]) and ok("e2e smoke"),
@@ -1167,7 +1215,7 @@ def main() -> int:
         check_benchmark,
     ]
     if not args.skip_package:
-        checks.append(build_and_check_package)
+        checks.append(lambda: build_and_check_package(export_dist=export_dist))
     for check in checks:
         check()
     print("\nRelease readiness passed.")

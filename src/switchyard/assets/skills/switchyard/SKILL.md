@@ -20,7 +20,11 @@ files:
 switchyard init --dry-run --json
 ```
 
-Prefer the smallest state query that answers the question:
+Review commands and env links before writing config. Check that the app
+honors its allocated port and binds to loopback. A child process can ignore
+`HOST`. New worktrees need committed source files and their own app dependencies.
+
+Once configured, prefer the smallest state query that answers the question:
 
 ```sh
 switchyard doctor --json
@@ -65,6 +69,20 @@ switchyard where web feature/name --json
 switchyard logs web --branch feature/name -n 120 --json
 ```
 
+Use exact branch names from `switchyard list --json`. Never substitute a URL
+slug or a similarly named branch, even if the names normalize to the same
+slug. Check `git worktree list` if the current checkout differs from the record.
+
+Compare `url`, `port`, `pid`, and `log_file` from `where` for each branch.
+For a forwarder log, use `switchyard brief feature/name --json` and read
+`checkouts[].log_file` for the matching service. New forwarders write to
+`checkouts/<service>.log` under the branch log directory. The service has
+its own log. Profile env cannot override runtime command placeholders such
+as `{host}`, `{port}`, `{branch}` or `{url}`, or the assigned `HOST` and `PORT`.
+Check `configured_profiles` before passing `--profile`. From the project root,
+always specify the intended branch for `down` and `uncheckout` unless asked
+to affect all matching branches. Other projects may share the proxy.
+
 Start or stop services only when the user asked or verification requires it:
 
 ```sh
@@ -74,6 +92,11 @@ switchyard down --branch feature/name web --json
 ```
 
 Action JSON returns an `ok` field and a JSON error envelope on failure.
+For `down` and `uncheckout`, a nonzero exit or MCP `isError: true` can mean
+a partial stop. Review CLI `messages` or MCP `structuredContent.messages`
+when available. Successful targets stay stopped. Failed and unverified
+targets retain their records. Refresh the branch brief and confirm ownership
+before retrying the remaining targets.
 
 In `switchyard.toml`, service commands can reference their own `{port}` and
 peer placeholders such as `{api_url}`, `{api_port}`, or `{db_main_port}` for a
@@ -81,10 +104,13 @@ hyphenated `db-main` service.
 
 ## MCP Setup
 
-For a trusted project, install the local stdio MCP server from inside the repo:
+Preview with `switchyard mcp install --dry-run --json`. For a trusted project,
+choose one authorized setup action inside the repo. Both register an alias,
+and only `install` writes Codex config.
 
 ```sh
 switchyard mcp install
+# Or print the config for manual setup
 switchyard mcp config
 ```
 
@@ -122,7 +148,23 @@ replacing an alias.
 - Treat `switchyard.toml` commands as executable project code.
 - Do not replace existing env targets unless the user explicitly asked for
   `--force-env`; never add tracked secret files.
-- Do not kill processes that Switchyard did not launch.
+- If env sync fails after registration, locate the existing worktree with
+  `switchyard list --json`. Repeating `create` does not repair it. Verify
+  and manually restore missing links or copies before startup.
+- Before forced env replacement, safeguard local edits privately. On failure,
+  preserve the worktree, target and any backup. Never log backup contents.
+  If directory rollback fails, preserve the reported
+  `.switchyard-recovery-<suffix>/previous` beside the target.
+- Do not kill processes that Switchyard did not launch. A matching command
+  or stored PID alone is insufficient. Switchyard retains unverified legacy
+  records without `process_identity` while the process group exists.
+  Confirm the launch session, worktree, start time and listener before asking
+  the owner to stop it through the original session or supervisor. Verify
+  workers have exited before retrying. Leave uncertain records untouched.
+- After backend loss, stop using the old URL or port. Confirm ownership
+  before removing a mapping, restarting or sending application traffic.
+  A still-live backend can release its port. Managed checkout identity checks
+  cannot detect another listener taking that port while the original process lives.
 - Prefer targeted service actions over broad runtime changes.
 - Treat `switchyard_create` as a visible filesystem/git action.
 - Treat `switchyard_checkout` as a visible local port-forwarding action.

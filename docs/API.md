@@ -41,6 +41,11 @@ switchyard proxy stop
 
 `sy` is an alias for `switchyard`.
 
+Branch selectors require the exact branch name from `switchyard list --json`.
+Do not substitute a URL slug or another name that normalizes to the same
+slug. Check `git worktree list` if someone has switched the branch in a
+registered directory. Resolve the mismatch before running commands there.
+
 ## JSON Outputs
 
 JSON commands return stable object envelopes so agents do not need to scrape
@@ -61,8 +66,9 @@ human text.
   "proxy": {
     "host": "127.0.0.1",
     "port": 7331,
-    "tld": "localhost"
+    "url": "http://127.0.0.1:7331"
   },
+  "profiles": [],
   "services": ["web"],
   "env_warnings": []
 }
@@ -106,12 +112,20 @@ human text.
 
 Use this first when an agent needs compact project/runtime context.
 
+For a managed checkout, run `switchyard brief feature/login --json`. Match
+the branch and service in `checkouts` and read that entry's `log_file`.
+New forwarders write to `checkouts/<service>.log` under the branch log
+directory. For example, the `web` forwarder uses `checkouts/web.log`, while
+a service named `checkout-web` uses `checkout-web.log`. The `log_file` from
+`where` and the output of `logs` refer to the service itself.
+
 ```json
 {
   "project": "demo",
   "project_root": "/repo/demo",
   "branch": "feature/demo",
   "configured_services": ["web"],
+  "configured_profiles": [],
   "services": [],
   "checkouts": [],
   "changed_files": [],
@@ -122,12 +136,22 @@ Use this first when an agent needs compact project/runtime context.
 
 ### `where --json`
 
-Returns one service record with URL, port, PID, log path, and recent errors.
+Returns one service record with URL, port, PID, and log path. Use `brief`
+for recent errors and `logs` for the branch log tail.
+
+When Switchyard verifies a canonical port mapping, both `where --json` and
+`switchyard_where` include a `checkout` object with `listen_host`, `listen_port`,
+`target_host`, and `target_port`. Missing or stale mappings omit `checkout`.
+The mapping alone does not establish HTTP readiness. Request the URL and
+check the response before handing it to a user. After backend loss, do not
+use a response on the old port as proof of identity. Inspect the new service
+record and confirm ownership before sending application data.
 
 ### `logs --json`
 
 ```json
 {
+  "lines": 80,
   "logs": [
     {
       "service": "web",
@@ -138,6 +162,17 @@ Returns one service record with URL, port, PID, log path, and recent errors.
   ]
 }
 ```
+
+### Failed stops
+
+When one or more targets fail to stop, `down` and `uncheckout` exit nonzero.
+With `--json`, check for `ok: false`. Read the individual target outcomes in
+`messages` when present. Treat `error` as a human-readable diagnostic.
+
+Successful targets stay stopped. Failed or unverified targets remain
+registered. If a checkout cannot stop, its backend may also remain running.
+Inspect the branch brief and confirm ownership before retrying the remaining
+targets.
 
 ### Setup Error Envelopes
 
@@ -280,6 +315,14 @@ REDIS_PORT = "6379"
 `switchyard up <branch> --profile shared` starts that profile's services when
 no explicit service names are passed. Explicit service names override the
 profile service list while still applying profile env.
+
+Profile env keys are lowercased for command placeholders. For example,
+`REDIS_PORT` supplies `{redis_port}` unless a running or newly allocated
+`redis` service supplies its own port. Runtime values take precedence for
+`{host}`, `{port}`, `{url}`, `{service}`, `{branch}`, `{branch_slug}`, `{project}`,
+`{project_slug}` and available peer URL and port placeholders. In the child
+environment, Switchyard sets `HOST` and `PORT` to the assigned values even
+if the profile or service defines them.
 
 Service environment variables:
 

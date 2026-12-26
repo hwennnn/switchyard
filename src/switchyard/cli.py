@@ -14,10 +14,17 @@ import tomllib
 import webbrowser
 from pathlib import Path
 
-from . import __version__
+from . import __version__, runtime
 from .config import CONFIG_NAME, default_config_text, detect_default_service, discover_config, load_config, validate_loopback_host
-from .envsync import env_source_warnings, sync_env_files
-from .gittools import GitError, append_info_exclude, create_worktree, current_branch, repo_root, status_short
+from .envsync import env_source_warnings
+from .gittools import (
+    GitError,
+    append_info_exclude,
+    create_project_worktree,
+    repo_root,
+    resolve_branch_and_worktree,
+    status_short,
+)
 from .mcp import serve_mcp
 from .proxy import serve, serve_fixed
 from .registry import Registry
@@ -25,55 +32,24 @@ from .runtime import (
     brief_for,
     format_log_tail,
     hydrate_status,
-    service_url,
     start_checkouts,
     start_services,
     stop_checkouts,
     stop_proxy,
     stop_services,
 )
-from .utils import fail, lines_since, pid_running, print_table, slugify, switchyard_home, tail_lines
+from .utils import fail, lines_since, print_table, slugify, switchyard_home, tail_lines
 
 
 def load_project_config(cwd: Path) -> tuple[object, Registry]:
     registry = Registry()
     registered = registry.find_worktree_containing(cwd)
-    if registered:
-        project, _ = registered
-        config_path = Path(str(project.get("config") or Path(str(project["root"])) / CONFIG_NAME))
-        if config_path.exists():
-            config = load_config(config_path)
-            registry.ensure_project(config)
-            return config, registry
-    config_path = discover_config(cwd)
+    config_path = registered_config_path(registered[0]) if registered else discover_config(cwd)
     if not config_path:
         raise FileNotFoundError(f"could not find {CONFIG_NAME}; run `switchyard init`")
     config = load_config(config_path)
     registry.ensure_project(config)
     return config, registry
-
-
-def resolve_branch_and_worktree(config, registry: Registry, branch: str | None, cwd: Path) -> tuple[str, Path]:
-    if branch:
-        record = registry.get_worktree(config.root, branch)
-        if record:
-            return str(record["branch"]), Path(str(record["path"]))
-        if cwd.resolve() != config.root.resolve():
-            return branch, cwd.resolve()
-        return branch, registry.default_worktree_path(config, branch)
-    registered = registry.find_worktree_containing(cwd)
-    if registered:
-        project, record = registered
-        if Path(str(project.get("root", ""))).resolve() == config.root.resolve():
-            return str(record["branch"]), Path(str(record["path"]))
-    try:
-        branch = current_branch(cwd)
-    except GitError:
-        branch = "current"
-    record = registry.get_worktree(config.root, branch)
-    if record:
-        return str(record["branch"]), Path(str(record["path"]))
-    return branch, cwd.resolve()
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -86,10 +62,14 @@ def cmd_init(args: argparse.Namespace) -> int:
         root = cwd.resolve()
     path = root / CONFIG_NAME
     local_state = root / ".switchyard"
-    config_exists = path.exists()
+    config_exists = path.exists() or path.is_symlink()
     local_state_exists = local_state.exists()
-    blocked_by_existing_config = config_exists and not args.force
     existing_config_message = f"{path} already exists; pass --force to overwrite"
+    blocker = existing_config_message if config_exists and not args.force else None
+    if path.is_symlink() or (config_exists and not path.is_file()):
+        blocker = f"expected a regular config file at {path}; move it before running init"
+    elif local_state.is_symlink() or (local_state_exists and not local_state.is_dir()):
+        blocker = f"expected a local state directory at {local_state}; move it before running init"
     command, port = detect_default_service(root)
     config_text = default_config_text(root)
     payload = {
@@ -100,15 +80,15 @@ def cmd_init(args: argparse.Namespace) -> int:
         "created_config": False,
         "overwrote_config": False,
         "created_local_state": False,
-        "would_fail": blocked_by_existing_config,
-        "failure_reason": existing_config_message if blocked_by_existing_config else None,
+        "would_fail": blocker is not None,
+        "failure_reason": blocker,
         "root": str(root),
         "config": str(path),
         "config_exists": config_exists,
-        "would_write_config": not blocked_by_existing_config,
+        "would_write_config": blocker is None,
         "local_state": str(local_state),
-        "would_create_local_state": (not local_state_exists) and not blocked_by_existing_config,
-        "would_update_git_exclude": in_git_repo and not blocked_by_existing_config,
+        "would_create_local_state": (not local_state_exists) and blocker is None,
+        "would_update_git_exclude": in_git_repo and blocker is None,
         "detected_service": {"name": "web", "command": command, "port": port},
         "config_text": config_text,
     }
@@ -118,11 +98,15 @@ def cmd_init(args: argparse.Namespace) -> int:
         else:
             print(config_text, end="")
         return 0
-    if blocked_by_existing_config:
-        return fail_output(args, existing_config_message)
-    path.write_text(config_text)
+    if blocker:
+        return fail_output(args, blocker)
     local_state.mkdir(exist_ok=True)
-    (local_state / ".gitignore").write_text("*\n!.gitignore\n")
+    ignore = local_state / ".gitignore"
+    if not ignore.exists() and not ignore.is_symlink():
+        with ignore.open("x") as handle:
+            handle.write("*\n!.gitignore\n")
+    with path.open("w" if args.force else "x") as handle:
+        handle.write(config_text)
     try:
         append_info_exclude(root, ".switchyard/")
     except Exception:
@@ -142,6 +126,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
+        env_warnings = env_source_warnings(config.root, config.env)
     except Exception as exc:
         if args.json:
             print(
@@ -162,7 +147,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"config: {exc}")
         print(f"home: {switchyard_home()}")
         return 1
-    env_warnings = env_source_warnings(config.root, config.env)
     payload = {
         "ok": True,
         "switchyard": __version__,
@@ -221,13 +205,10 @@ def branch_scope(branch: str | None) -> str:
     return "branch" if branch else "all"
 
 
-def branch_for_action(config, registry: Registry, requested: str | None, cwd: Path) -> str | None:
-    if requested:
-        return requested
-    if cwd.resolve() == config.root.resolve():
-        return None
-    branch, _ = resolve_branch_and_worktree(config, registry, None, cwd)
-    return branch
+def action_scope(config, registry: Registry, requested: str | None, cwd: Path) -> tuple[str | None, Path]:
+    if requested is None and cwd.resolve() == config.root.resolve():
+        return None, config.root
+    return resolve_branch_and_worktree(config, registry, requested, cwd)
 
 
 def profile_selection(config, profile_name: str | None, services: list[str]) -> tuple[list[str] | None, dict[str, str]]:
@@ -235,7 +216,7 @@ def profile_selection(config, profile_name: str | None, services: list[str]) -> 
         return services, {}
     profile = config.profiles.get(slugify(profile_name))
     if not profile:
-        raise ValueError(f"unknown profile: {profile_name}")
+        raise ValueError(f"unknown profile: {profile_name}. Define it in {CONFIG_NAME} or omit --profile")
     selected = services or list(profile.services)
     return selected, dict(profile.env)
 
@@ -245,9 +226,7 @@ def cmd_create(args: argparse.Namespace) -> int:
         config, registry = load_project_config(Path.cwd())
         branch = args.branch
         path = Path(args.path).expanduser().resolve() if args.path else registry.default_worktree_path(config, branch)
-        create_worktree(config.root, path, branch, args.base)
-        actions = sync_env_files(config.root, path, config.env, force=args.force_env)
-        registry.upsert_worktree(config, branch, path)
+        actions = create_project_worktree(config, registry, branch, path, args.base, args.force_env)
     except Exception as exc:
         return fail_output(args, str(exc))
     if args.json:
@@ -279,9 +258,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 def cmd_up(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
-        branch, worktree = resolve_branch_and_worktree(config, registry, args.branch, Path.cwd())
-        if not worktree.exists():
-            return fail_output(args, f"worktree does not exist: {worktree}; run `switchyard create {branch}` first")
+        branch, worktree = resolve_branch_and_worktree(config, registry, args.branch, Path.cwd(), for_start=True)
         services, extra_env = profile_selection(config, args.profile, args.services)
         messages = start_services(config, registry, branch, worktree, services, extra_env)
     except Exception as exc:
@@ -297,13 +274,21 @@ def cmd_up(args: argparse.Namespace) -> int:
     return 0
 
 
+def fail_stop(args: argparse.Namespace, exc: Exception) -> int:
+    if args.json and isinstance(exc, runtime.StopError):
+        payload = {"ok": False, "error": str(exc), "messages": exc.messages}
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 1
+    return fail_output(args, str(exc))
+
+
 def cmd_down(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
-        branch = branch_for_action(config, registry, args.branch, Path.cwd())
+        branch, _ = action_scope(config, registry, args.branch, Path.cwd())
         messages = stop_services(config, registry, branch, args.services)
     except Exception as exc:
-        return fail_output(args, str(exc))
+        return fail_stop(args, exc)
     if args.json:
         print_action_json(
             "down",
@@ -318,6 +303,7 @@ def cmd_down(args: argparse.Namespace) -> int:
 def cmd_checkout(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
+        resolve_branch_and_worktree(config, registry, args.branch, Path.cwd())
         messages = start_checkouts(config, registry, args.branch, args.services)
     except Exception as exc:
         return fail_output(args, str(exc))
@@ -335,10 +321,10 @@ def cmd_checkout(args: argparse.Namespace) -> int:
 def cmd_uncheckout(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
-        branch = branch_for_action(config, registry, args.branch, Path.cwd())
+        branch, _ = action_scope(config, registry, args.branch, Path.cwd())
         messages = stop_checkouts(config, registry, branch, args.services)
     except Exception as exc:
-        return fail_output(args, str(exc))
+        return fail_stop(args, exc)
     if args.json:
         print_action_json(
             "uncheckout",
@@ -353,9 +339,7 @@ def cmd_uncheckout(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
-        branch_filter = args.branch
-        if not branch_filter and Path.cwd().resolve() != config.root.resolve():
-            branch_filter, _ = resolve_branch_and_worktree(config, registry, None, Path.cwd())
+        branch_filter, _ = action_scope(config, registry, args.branch, Path.cwd())
         records = hydrate_status(registry.services(config.root, branch_filter), registry)
     except Exception as exc:
         return fail_output(args, str(exc))
@@ -433,7 +417,9 @@ def cmd_open(args: argparse.Namespace) -> int:
         config, registry = load_project_config(Path.cwd())
         branch, _ = resolve_branch_and_worktree(config, registry, args.branch, Path.cwd())
         record = registry.find_service(config.root, args.service, branch)
-        url = str(record["url"]) if record else service_url(config, branch, args.service)
+        if not record or not runtime.process_matches(record):
+            return fail(f"cannot verify {args.service} for {branch}; check `switchyard status`")
+        url = str(record["url"])
     except Exception as exc:
         return fail(str(exc))
     print(url)
@@ -449,6 +435,16 @@ def cmd_where(args: argparse.Namespace) -> int:
         record = registry.find_service(config.root, args.service, branch)
         if not record:
             return fail_output(args, f"{args.service} is not running for {branch}")
+        record = dict(record)
+        record.pop("checkout", None)
+        checkout = registry.find_checkout(config.root, args.service, branch)
+        verified, mapped = runtime.service_and_checkout_status(record, checkout)
+        if not verified:
+            return fail_output(args, f"cannot verify {args.service} for {branch}; check `switchyard status`")
+        if mapped and checkout:
+            record["checkout"] = {
+                key: checkout[key] for key in ("listen_host", "listen_port", "target_host", "target_port")
+            }
     except Exception as exc:
         return fail_output(args, str(exc))
     if args.json:
@@ -457,15 +453,20 @@ def cmd_where(args: argparse.Namespace) -> int:
         print(record["url"])
         print(f"port: {record['port']}")
         print(f"log: {record['log_file']}")
+        if "checkout" in record:
+            mapping = record["checkout"]
+            print(
+                f"checkout: {mapping['listen_host']}:{mapping['listen_port']} -> "
+                f"{mapping['target_host']}:{mapping['target_port']}"
+            )
     return 0
 
 
 def cmd_brief(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
-        branch, worktree = resolve_branch_and_worktree(config, registry, args.branch, Path.cwd())
+        branch_filter, worktree = action_scope(config, registry, args.branch, Path.cwd())
         changed = status_short(worktree) if worktree.exists() else []
-        branch_filter = branch if args.branch or worktree.resolve() != config.root.resolve() else None
         brief = brief_for(config, registry, branch_filter, changed)
     except Exception as exc:
         return fail_output(args, str(exc))
@@ -526,7 +527,10 @@ def cmd_proxy(args: argparse.Namespace) -> int:
     except Exception as exc:
         return fail(str(exc))
     if args.proxy_command == "stop":
-        ok = stop_proxy(config, registry)
+        try:
+            ok = stop_proxy(config, registry)
+        except RuntimeError as exc:
+            return fail(str(exc))
         if ok:
             print("proxy stopped")
             return 0
@@ -583,24 +587,27 @@ def registered_mcp_worktree_project_root(cwd: Path) -> Path | None:
     registered = Registry(create=False).find_worktree_containing(cwd)
     if not registered:
         return None
-    project, _ = registered
+    return registered_config_path(registered[0]).parent
+
+
+def registered_config_path(project: dict) -> Path:
     root_value = project.get("root")
     if not root_value:
-        raise FileNotFoundError("registered MCP worktree has no parent project root; recreate it with `switchyard create`")
+        raise FileNotFoundError("registered worktree has no parent project root; recreate it with `switchyard create`")
     root = Path(str(root_value)).expanduser().resolve()
     config_value = project.get("config")
     config_path = Path(str(config_value)).expanduser().resolve() if config_value else root / CONFIG_NAME
     if config_path.parent.resolve() != root or config_path.name != CONFIG_NAME:
-        raise FileNotFoundError("registered MCP worktree has an invalid parent project config path; recreate it with `switchyard create`")
-    if not config_path.exists():
-        raise FileNotFoundError(f"registered MCP worktree parent project no longer has {CONFIG_NAME}: {root}")
-    return root
+        raise FileNotFoundError("registered worktree has an invalid parent project config path; recreate it with `switchyard create`")
+    if not config_path.is_file():
+        raise FileNotFoundError(f"registered worktree parent project no longer has {CONFIG_NAME}: {root}")
+    return config_path
 
 
 def resolve_mcp_server_root(cwd: str | None, project: str | None = None) -> Path:
     if cwd and project:
         raise ValueError("use either --cwd or --project, not both")
-    if project:
+    if project is not None:
         return resolve_mcp_project_root(project)
     root = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
     if registered_mcp_worktree_project_root(root):
@@ -614,7 +621,7 @@ def resolve_mcp_server_root(cwd: str | None, project: str | None = None) -> Path
 def resolve_mcp_config_root(cwd: str | None, project: str | None = None) -> tuple[Path, bool]:
     if cwd and project:
         raise ValueError("use either --cwd or --project, not both")
-    if project:
+    if project is not None:
         return resolve_mcp_project_root(project), True
     root = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
     registered_root = registered_mcp_worktree_project_root(root)
@@ -1224,8 +1231,14 @@ def cmd_skill_install(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="switchyard", description="Local runtimes for parallel agent worktrees.")
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise argparse.ArgumentError(None, message)
+
+
+def build_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
+    parser_class = JsonArgumentParser if json_errors else argparse.ArgumentParser
+    parser = parser_class(prog="switchyard", description="Local runtimes for parallel agent worktrees.")
     parser.add_argument("--version", action="version", version=f"switchyard {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1243,7 +1256,7 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("branch")
     create.add_argument("--base")
     create.add_argument("--path")
-    create.add_argument("--force-env", action="store_true")
+    create.add_argument("--force-env", action="store_true", help="Replace existing env targets in the new worktree")
     create.add_argument("--json", action="store_true")
     create.set_defaults(func=cmd_create)
 
@@ -1252,7 +1265,7 @@ def build_parser() -> argparse.ArgumentParser:
     list_cmd.set_defaults(func=cmd_list)
 
     up = sub.add_parser("up", help="Start services for a branch/worktree")
-    up.add_argument("branch", nargs="?")
+    up.add_argument("branch", nargs="?", help="Defaults to the current worktree or project root")
     up.add_argument("services", nargs="*")
     up.add_argument("--profile", help="Configured [profiles.<name>] service/env selection")
     up.add_argument("--json", action="store_true")
@@ -1284,8 +1297,8 @@ def build_parser() -> argparse.ArgumentParser:
     logs = sub.add_parser("logs", help="Show service logs")
     logs.add_argument("service", nargs="?")
     logs.add_argument("--branch")
-    logs.add_argument("-n", "--lines", type=int, default=80)
-    logs.add_argument("-f", "--follow", action="store_true")
+    logs.add_argument("-n", "--lines", type=int, default=80, help="Lines per service (default 80, minimum 1)")
+    logs.add_argument("-f", "--follow", action="store_true", help="Stream new lines (incompatible with --json)")
     logs.add_argument("--json", action="store_true")
     logs.set_defaults(func=cmd_logs)
 
@@ -1409,9 +1422,19 @@ def main(argv: list[str] | None = None) -> int:
         parser = build_forward_parser()
         args = parser.parse_args(argv[1:])
         return int(args.func(args))
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    return int(args.func(args))
+    parser = build_parser(json_errors="--json" in argv)
+    try:
+        args = parser.parse_args(argv)
+    except argparse.ArgumentError as exc:
+        return fail_json(str(exc), code=2)
+    for field in ("branch", "mcp_project", "mcp_cwd", "cwd", "project", "profile"):
+        value = getattr(args, field, None)
+        if value is not None and not value.strip():
+            return fail_output(args, f"{field.removeprefix('mcp_')} must not be blank", code=2)
+    try:
+        return int(args.func(args))
+    except (OSError, ValueError, KeyError) as exc:
+        return fail_output(args, str(exc))
 
 
 if __name__ == "__main__":

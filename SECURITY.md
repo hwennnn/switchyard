@@ -5,13 +5,14 @@ Switchyard runs local developer commands. Treat `switchyard.toml` as executable 
 ## Defaults
 
 - Binds to `127.0.0.1` by default.
-- Does not expose services publicly.
+- Does not expose services publicly through its proxy. Child processes can
+  ignore `HOST`. Review their bind arguments and the files they serve.
 - Rejects proxy and service bind hosts outside `127.0.0.1`, `localhost`, or `::1`.
 - Does not use ngrok, Tailscale, or LAN sharing in v0.
 - Does not scan secret files; env sync only links/copies files you explicitly configure.
 - Rejects env file paths that escape the project/worktree.
 - Serializes runtime operations per project to reduce port/state races.
-- Checks recorded service commands before stopping running PIDs.
+- Treat a PID or matching command line alone as insufficient proof of ownership.
 - Pins MCP tool calls to the server startup directory or registered worktrees.
 - Parses service commands with shell-like quoting and executes them without a shell.
 - Refuses to proxy or read registry-tampered paths outside loopback/log boundaries.
@@ -29,7 +30,31 @@ Use `env.link` for files like `.env.local` when you want every worktree to see t
 
 Use `env.copy` only when you want a point-in-time copy.
 
-Make sure secret files are gitignored.
+Make sure secret files are gitignored. Before authorizing `--force-env`, save
+any local edits in a private backup outside Git. Check whether the target is
+a link before copying or restoring it. Writing through a link can change the
+shared source for every worktree.
+
+If preflight rejected an unsafe source before Git created a worktree, fix the
+source and retry creation. If the error says the worktree was registered but
+env sync failed, use the existing checkout. Compare every `env.link` and
+`env.copy` path with its source under the original project root. Manually
+restore missing links to the intended source and missing copies as private,
+independent files. Preserve any edited targets and check permissions before
+starting services. Repeating `create` does not rerun sync for that checkout.
+
+If replacement fails or is interrupted, stop further sync attempts.
+When a forced replacement involving a directory cannot restore the original,
+look beside the target for `.switchyard-recovery-<suffix>/previous`. Use the
+exact recovery path in the error. A successful replacement normally removes
+this rollback copy.
+
+Preserve the target, any recovery copy and any remaining staging directory.
+These can contain secrets. Inspect them locally without
+printing their contents into logs. Compare against your private backup, restore
+the intended file or directory only after confirming the destination, and
+verify permissions and link targets before removing any recovery copy.
+Do not assume a failed operation restored all paths.
 
 `env.link` and `env.copy` accept relative paths inside the repository only.
 Absolute paths, `..`, and empty path components are rejected before filesystem
