@@ -235,7 +235,8 @@ jobs:
           from pathlib import Path
           from urllib.request import urlopen
 
-          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          version = "0.1.2" if ref_name == "rebuild/v0.1.2/1" else ref_name.removeprefix("v")
           host = os.environ["INDEX_HOST"]
           expected = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in Path("dist").iterdir()}
           wheels = [name for name in expected if name.endswith(".whl")]
