@@ -1,15 +1,3 @@
-const search = document.querySelector("#search")
-search.addEventListener("click", () => {
-  document.querySelector("#__search").click()
-  document.querySelector(".md-search__input").focus()
-})
-document.addEventListener("keydown", event => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault()
-    search.click()
-  }
-})
-
 const copy = document.querySelector("#copy")
 const feedback = document.querySelector("#feedback")
 const requirements = feedback.textContent

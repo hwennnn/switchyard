@@ -11,7 +11,7 @@ theme:
     - navigation.sections
     - navigation.top
     - search.highlight
-    - toc.follow
+    - content.code.copy
   palette:
     - scheme: default
       toggle:
@@ -25,21 +25,25 @@ theme:
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
-  font:
-    text: Inter
-    code: JetBrains Mono
+  font: false
+plugins:
+  - search:
+      # The English stop-word filter drops CLI commands such as "where".
+      pipeline: []
 extra_css:
   - assets/stylesheets/extra.css
 markdown_extensions:
   - admonition
   - attr_list
   - md_in_html
+  - pymdownx.highlight:
+      pygments_lang_class: true
   - pymdownx.superfences
   - pymdownx.tabbed:
       alternate_style: true
 nav:
   - Home: index.md
-  - API Reference: API.md
   - MCP Guide: MCP.md
   - Agent Interface: AGENT_INTERFACE.md
   - Architecture: ARCHITECTURE.md
+  - API Reference: API.md

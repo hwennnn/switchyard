@@ -7,28 +7,43 @@ hide:
   - footer
 ---
 
-## Switchyard Docs
+## Switchyard *Docs*
 
 <div class="doc-grid" markdown>
-<a class="doc-card" href="API/" markdown>
-**API Reference**
-<span>CLI commands, JSON envelopes, MCP resources/tools, config, env vars, and state.</span>
-</a>
+<section markdown>
 
-<a class="doc-card" href="MCP/" markdown>
+### Get running
+
+<a class="doc-card" href="#fast-start">
+**Fast Start**
+<span>Install the pinned build and run two worktrees.</span>
+</a>
+<a class="doc-card" href="MCP/">
 **MCP Guide**
-<span>Path-free setup, local project aliases, resources, prompts, tools, and approval boundaries.</span>
+<span>Connect Codex and verify your first brief.</span>
 </a>
-
-<a class="doc-card" href="AGENT_INTERFACE/" markdown>
+<a class="doc-card" href="AGENT_INTERFACE/">
 **Agent Interface**
-<span>The expected agent workflow: brief first, focused logs, explicit local mutations.</span>
+<span>Locate a branch, inspect logs and review changes.</span>
 </a>
+</section>
+<section markdown>
 
-<a class="doc-card" href="ARCHITECTURE/" markdown>
-**Architecture**
-<span>The small pieces: CLI, config, registry, process runner, proxy, and adapter boundaries.</span>
+### Look it up
+
+<a class="doc-card" href="API/">
+**API Reference**
+<span>Find a CLI command, JSON field or MCP tool.</span>
 </a>
+<a class="doc-card" href="API/#switchyardtoml">
+**Project configuration**
+<span>Set ports, services, profiles and environment files.</span>
+</a>
+<a class="doc-card" href="ARCHITECTURE/">
+**Architecture**
+<span>Trace a request from hostname to local process.</span>
+</a>
+</section>
 </div>
 
 ## Why It Helps

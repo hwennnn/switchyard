@@ -1,86 +1,128 @@
-# Switchyard MCP
+# Switchyard *MCP*
 
-Switchyard's MCP server lets agents discover local runtime state without
-scraping terminals, guessing ports, or reading stale logs.
+Connect Codex to a trusted checkout. Preview the config, install it and
+verify the connection without starting a service.
 
-It is a dependency-free stdio server:
+## Connect Codex {#codex}
 
-```sh
-switchyard mcp
-```
+Start with the [Fast Start build](index.md#fast-start) on your path and a reviewed
+`switchyard.toml`. Use a persistent checkout and state directory. These examples
+use the Atlas project with a `web` service.
 
-The server speaks newline-delimited JSON-RPC over stdin/stdout and exposes
-tools for runtime discovery, logs, and process control.
-When launched from a project or any child directory, it automatically pins the
-server root to the nearest `switchyard.toml`; no absolute project path argument is
-needed in the normal path.
-When launched from a Switchyard-registered worktree, the server keeps the
-parent project as the allowed root and uses the worktree as the default request
-cwd, so `switchyard://project/brief` is branch-scoped immediately.
+<div class="steps" markdown>
+<section markdown>
 
-## Codex
-
-Codex reads MCP server configuration from `~/.codex/config.toml`. From inside
-the Switchyard project, install the server directly:
+### Preview the change
 
 ```sh
-switchyard mcp install
+switchyard mcp install --dry-run --json
 ```
 
-This detects the project root and writes the full MCP server block to your
-Codex config. The project path is stored in Switchyard's local state as a
-project alias; the generated config always carries that alias in `--project`:
+Check `ok`, `would_update`, `would_register` and `config_text`. The preview
+leaves Codex config and aliases untouched. Stop on `ok: false` and resolve
+the setup error.
 
-```toml
-args = ["mcp", "--project", "name"]
-```
+!!! warning "Before you install"
+    Keep `default_tools_approval_mode = "prompt"` enabled. If the default name
+    `switchyard` is taken, choose a unique `--name` for both preview and install.
 
-If no `switchyard` executable is visible, the helper prints a commented
-fallback that launches the current Python interpreter with
-`args = ["-m", "switchyard", "mcp", "--project", "name"]`. The generated block
-does not contain `cwd`, `--cwd`, or an absolute project path.
-If `SWITCHYARD_HOME` is set during setup, the generated block includes an
-`[mcp_servers.name.env]` table so Codex launches the server with the same local
-alias state.
+</section>
+<section markdown>
 
-To inspect the config first, generate ready-to-paste setup text:
+### Install the reviewed configuration
 
 ```sh
-switchyard mcp config
-switchyard mcp config --json
+switchyard mcp install --json
 ```
 
-The helper registers the local project alias and prints the same path-free TOML.
-Use `--json` for machine-readable setup details, including the generated TOML,
-launch command, alias registration state, and `ok: false` setup errors.
-Use `--name` for multiple projects:
-
-```sh
-switchyard mcp install --name switchyard-entropic
-switchyard mcp config --name switchyard-entropic
-```
-
-Switchyard refuses to repoint an existing alias at a different project unless
-you pass `--force`.
-
-List registered aliases from anywhere:
+Install updates the named block in `~/.codex/config.toml` (or
+`$CODEX_HOME/config.toml`) and registers the project locally. Look for
+`registered: true`, then list the aliases.
 
 ```sh
 switchyard mcp projects --json
 ```
 
-The JSON includes `home` and `state_path`, which lets agents confirm the exact
-local Switchyard registry used for alias lookup.
+Find the alias in `projects`. Check that `root` points to your checkout.
+A `status` of `ok` confirms that `switchyard.toml` exists there.
 
-To verify the full path-free setup loop from a configured project:
+</section>
+<section markdown>
+
+### Verify the connection
+
+Open a new Codex session with the updated config and ask it to read the brief.
+
+```txt
+Read switchyard://project/brief using Switchyard.
+If resources are unavailable, call switchyard_brief with {}.
+Report project, configured_services and services. Make no changes.
+```
+
+For Atlas, expect `project` to be `atlas` and `configured_services` to include
+`web`. An empty `services` array is normal before the first start. Read
+`switchyard://project/doctor` to check setup, or [look up a running service](AGENT_INTERFACE.md#mcp-tool-order).
+
+</section>
+</div>
+
+## Direct stdio launch
+
+A client that starts in the checkout can run this command directly.
+
+```sh
+switchyard mcp
+```
+
+It waits for newline-delimited JSON-RPC on stdin and replies on stdout.
+There is no network listener or Codex config update. Codex launches its own
+process from the installed block, so you can skip this command after install.
+
+## Project aliases
+
+To keep several projects separate, give each a distinct alias.
+For manual setup in Atlas, generate the TOML in that checkout.
+
+```sh
+switchyard mcp config --name switchyard-atlas
+```
+
+This **registers the alias** and prints the block without editing Codex.
+For the default name, `switchyard mcp config --json` also registers the
+alias and returns launch details. Only use `--force` if you intend to repoint
+an existing alias. The client can start outside the checkout
+using just the alias.
+
+```toml
+args = ["mcp", "--project", "switchyard-atlas"]
+```
+
+If you set `SWITCHYARD_HOME`, keep the generated environment table
+(`[mcp_servers.name.env]`, where `name` is the alias). Compare `home` and `state_path`
+from `switchyard mcp projects --json` if the client cannot find the alias.
+
+## Worktrees
+
+Direct launch discovers the nearest `switchyard.toml` in a normal checkout.
+In a registered worktree, Switchyard uses the parent project config and
+defaults the brief to that branch. This also works with `--project` when
+the worktree belongs to the selected project.
+
+## Launch fallback and diagnostics
+
+Switchyard avoids project-local executables. If it cannot find an external
+`switchyard`, it can use the current Python interpreter with
+`-m switchyard mcp --project switchyard-atlas`. If the interpreter is also
+project-local, make sure `switchyard` is on the client's path.
 
 ```sh
 switchyard mcp smoke --json
 ```
 
-The smoke uses temporary Switchyard/Codex homes, checks generated config for
-project paths, confirms dry runs do not register aliases, installs a real Codex
-block, and launches the configured MCP command from a neutral directory.
+Run this from a configured project to test setup in temporary Switchyard
+and Codex homes. It checks the preview, installs a temporary block and
+reads the brief from outside the project. A pass verifies that temporary
+setup. Repeat step 3 to verify your own client.
 
 ## Resources
 
@@ -111,9 +153,10 @@ or write Switchyard state.
 
 ## Tools
 
+### Read-only tools
+
 - `switchyard_doctor`: project config, proxy, services, Switchyard version, and
   `env_warnings` for missing configured env link/copy sources.
-- `switchyard_create`: create a managed git worktree and sync configured env files.
 - `switchyard_list`: registered Switchyard worktrees for the project.
 - `switchyard_status`: registered services with running/stale state.
 - `switchyard_brief`: compact project/runtime summary, including configured
@@ -121,22 +164,18 @@ or write Switchyard state.
   recent-error state.
 - `switchyard_where`: URL, port, PID, worktree, and log path for one service.
 - `switchyard_logs`: recent log tail for one service or branch.
+
+### Actions requiring approval
+
+- `switchyard_create`: create a managed Git worktree and sync configured env files.
 - `switchyard_up`: start local services for a branch/worktree.
 - `switchyard_checkout`: map a branch runtime back to configured canonical ports.
 - `switchyard_uncheckout`: stop canonical port mappings.
 - `switchyard_down`: stop Switchyard-managed services.
 
-Recommended agent flow:
-
-1. Read `switchyard://project/brief`, or call `switchyard_brief` when resources are unavailable.
-2. Use `configured_services` and `configured_profiles` before choosing service
-   names, and check `env_warnings` before creating worktrees.
-3. Use `switchyard_runtime_handoff` when the client exposes prompts and wants a ready-made starter workflow.
-4. Call `switchyard_where` for one service.
-5. Call `switchyard_logs` for focused debugging.
-6. Call `switchyard_create` when the user wants a new branch runtime.
-7. Call `switchyard_up`, `switchyard_checkout`, `switchyard_uncheckout`, or
-   `switchyard_down` only when the user wants runtime changes.
+Choose service names from `configured_services`, review `configured_profiles`
+and check `env_warnings` before creating a worktree. See the
+[agent workflow](AGENT_INTERFACE.md#mcp-tool-order) for tool arguments.
 
 ## Tool Annotations
 
@@ -154,10 +193,10 @@ Switchyard includes MCP tool annotations for safer clients:
 
 ## Structured Output
 
-Every tool advertises an MCP `outputSchema` and returns JSON
-`structuredContent` with an object envelope. For example, `switchyard_status`
-returns `{ "services": [...] }` and `switchyard_logs` returns `{ "logs": [...] }`,
-so agents can read tool results without scraping text.
+Tools advertise an MCP `outputSchema`. Read `structuredContent` on successful
+calls, for example `{"services": []}` from `switchyard_status` before startup.
+A resource read instead returns text in `contents[0].text`. Parse that text
+as JSON for the brief and doctor.
 
 If any target fails to stop, `switchyard_down` and `switchyard_uncheckout`
 return `isError: true` even when other targets stopped successfully. Review
@@ -172,24 +211,15 @@ Check and repair configured links and copies manually before startup.
 
 ## Safety
 
-- The MCP server is local stdio, not a network listener.
-- `switchyard mcp install` and `switchyard mcp config` register one local
-  project alias for the detected root; tool calls cannot jump to a different
-  local repository.
-- `switchyard_create` creates a local git worktree and syncs configured env files.
-- `switchyard_up` starts local processes from `switchyard.toml`.
-- `switchyard_checkout` starts local canonical-port forwarders.
-- `switchyard_uncheckout` stops Switchyard-managed canonical-port forwarders.
-- `switchyard_down` stops Switchyard-managed PIDs.
+Keep client approval enabled for **all five actions**. Create a worktree
+only when requested. Review configured commands before approving startup
+and limit runtime changes to the requested branch and services.
+
+- Never replace existing env targets without explicit approval for `force_env`.
 - When called from a registered worktree `cwd`, `switchyard_uncheckout` and
   `switchyard_down` default to that worktree's branch. From the project root,
   an omitted branch still means all matching Switchyard-managed runtime state.
 - A running tool cannot yet be interrupted mid-call. If a client stops waiting,
   inspect the project brief and worktree list before retrying a mutation.
-- Keep client approval enabled for write/action tools.
-- Run setup from the checkout you are configuring; `--cwd` remains a hidden
-  compatibility escape hatch for older automation, not the normal setup path.
-- Use `--project <name>` when an MCP client starts the server outside the
-  project tree.
-- Use `switchyard mcp projects --json` to inspect local alias registrations,
-  confirm the `home`/`state_path`, and spot stale project paths.
+- Tool `cwd` must stay within the selected project or its registered worktrees.
+  Avoid an absolute project path, `cwd` or the legacy `--cwd` flag in client config.

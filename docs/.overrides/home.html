@@ -1,28 +1,9 @@
 {% extends "main.html" %}
-{% block fonts %}{% endblock %}
 {% block htmltitle %}<title>Switchyard · Local runtimes for parallel coding agents</title>{% endblock %}
 {% block extrahead %}
+  {{ super() }}
   <link rel="stylesheet" href="{{ 'assets/stylesheets/home.css' | url }}">
   <script defer src="{{ 'assets/home.js' | url }}"></script>
-{% endblock %}
-{% block header %}
-<header class="md-header" data-md-component="header">
-  <nav class="yard-nav" aria-label="Main">
-    <a class="brand" href="./"><img src="assets/logo.svg" width="26" height="26" alt="">Switchyard</a>
-    <a href="#switchyard-docs">Docs</a>
-    <a class="wide" href="#fast-start">Quickstart</a>
-    <a class="wide" href="MCP/">MCP</a>
-    <button id="search" class="md-icon" aria-label="Search docs" aria-keyshortcuts="Meta+k Control+k">
-      {% include ".icons/material/magnify.svg" %}<span>Search</span><kbd>⌘ K</kbd>
-    </button>
-    {% include "partials/search.html" %}
-    {% include "partials/palette.html" %}
-    {% include "partials/javascripts/palette.html" %}
-    <a class="md-icon" href="https://github.com/hwennnn/switchyard" aria-label="Switchyard on GitHub">
-      {% include ".icons/fontawesome/brands/github.svg" %}
-    </a>
-  </nav>
-</header>
 {% endblock %}
 {% block content %}
 <section class="intro" aria-labelledby="pitch">
