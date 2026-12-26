@@ -52,7 +52,7 @@ jobs:
               raise SystemExit(f"Release must run from a tag, got {ref_type}:{ref_name}")
           if ref_name != expected_tag:
               # The publisher on v0.1.2 rejected metadata 2.5 before upload.
-              if (expected_tag, ref_name) != ("v0.1.2", "rebuild/v0.1.2/1"):
+              if (expected_tag, ref_name) != ("v0.1.2", "rebuild/v0.1.2/2"):
                   raise SystemExit(f"Expected release tag {expected_tag}")
               source = f"refs/tags/{expected_tag}"
               subprocess.run(["git", "merge-base", "--is-ancestor", source, "HEAD"], check=True)
@@ -78,7 +78,7 @@ jobs:
         run: python -c 'from scripts.release_check import main; raise SystemExit(main(export_dist=True))'
 
       - name: Match both files from the original v0.1.2 build (run 51988900249)
-        if: github.ref == 'refs/tags/rebuild/v0.1.2/1'
+        if: github.ref == 'refs/tags/rebuild/v0.1.2/2'
         run: |
           sha256sum -c - <<'SUMS'
           d78559a71fce396561fe60a9a32eb8d94d55c4b74e61268e2981c1387c988a31  dist/switchyard_dev-0.1.2-py3-none-any.whl
@@ -219,7 +219,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Run 51990124528 uploaded both files. Recheck them without uploading again.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        if: github.ref != 'refs/tags/rebuild/v0.1.2/2'
         with:
           repository-url: https://test.pypi.org/legacy/
 
@@ -236,9 +238,14 @@ jobs:
           from urllib.request import urlopen
 
           ref_name = os.environ["GITHUB_REF_NAME"]
-          version = "0.1.2" if ref_name == "rebuild/v0.1.2/1" else ref_name.removeprefix("v")
+          version = "0.1.2" if ref_name == "rebuild/v0.1.2/2" else ref_name.removeprefix("v")
           host = os.environ["INDEX_HOST"]
-          expected = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in Path("dist").iterdir()}
+          # PyPA writes a signed attestation beside each uploaded distribution.
+          # Ignore only the companions of files present in this build.
+          dist = Path("dist")
+          names = {p.name for p in dist.iterdir()}
+          attestations = {name + ".publish.attestation" for name in names if name.endswith((".whl", ".tar.gz"))}
+          expected = {name: hashlib.sha256((dist / name).read_bytes()).hexdigest() for name in names - attestations}
           wheels = [name for name in expected if name.endswith(".whl")]
           if len(expected) != 2 or len(wheels) != 1 or not any(n.endswith(".tar.gz") for n in expected):
               raise SystemExit("Expected one wheel and one source distribution")
