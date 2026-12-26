@@ -1,7 +1,7 @@
-# Agent *Interface* {#how-agents-use-switchyard}
+# Inspect a *branch* {#how-agents-use-switchyard}
 
 Inspect a running branch without changing it. Follow `web` on
-`feature/login` from [Fast Start](index.md#run-two-worktrees).
+`feature/login` from [the Atlas demo](docs/quickstart.md#run-two-worktrees).
 
 ## Read a branch runtime {#best-commands-for-agents}
 
@@ -30,8 +30,8 @@ does not mean it started. In its registered worktree,
 switchyard where web feature/login --json
 ```
 
-Use the returned URL and port. Report a missing or stale service before
-considering a restart.
+Match the URL and port to a running record in the brief. Report missing
+or stale services before considering a restart.
 
 </section>
 <section markdown>
@@ -49,6 +49,8 @@ Each entry in `logs` contains `service`, `branch`, `log_file` and the tail
 </div>
 
 ### Example brief
+
+Here’s part of the brief while Login is running.
 
 ```json
 {
@@ -72,8 +74,9 @@ Each entry in `logs` contains `service`, `branch`, `log_file` and the tail
 ## Changes that need approval
 
 !!! warning "Confirm the branch and action"
-    Change a runtime only on request. Pick only the approved action, then
-    check the returned `messages` and the branch brief.
+    Use [Switchyard 0.1.2 or later](docs/quickstart.md#upgrading-from-011).
+    Run only the requested action, then check the returned `messages`
+    and the branch brief.
 
 ### Start web
 
@@ -115,13 +118,15 @@ command again to confirm Search still runs on 41001 without `checkout`.
 switchyard uncheckout --branch feature/search web --json
 ```
 
+`down` removes the service’s mapping before stopping the backend.
 For `down` and `uncheckout`, omitting the branch at the project root targets
 all matching branches. In a registered worktree it targets that branch.
-Check [failed stops](API.md#failed-stops) before retrying.
+Check [failed stops](API.md#failed-stops) before retrying. If you started
+the [demo](docs/quickstart.md#stop-the-demo), check its listeners too.
 
 ## Check a new project
 
-**Check setup.** In a new repository, preview the proposed config before
+In a new repository, preview the proposed config before
 writing files.
 
 ```sh
@@ -174,15 +179,18 @@ To install them under `~/.codex/skills/switchyard`, run the following.
 switchyard skill install
 ```
 
+The skill installer uses this directory even if you set `CODEX_HOME`.
+To choose a different skills directory, pass `--target` with its path.
+
 ## Token-Saving Workflow
 
-Read the brief once. Use `changed_files` to locate edits and `recent_errors`
+Read the brief once per inspection. Refresh it after a change. Use `changed_files` to locate edits and `recent_errors`
 to choose a log. The brief includes up to 50 changed files and 20 recent
 errors. Check Git or the service log directly if you need more history.
 
 ## Stable Env Vars
 
-Each service receives:
+Each service receives these environment variables.
 
 ```txt
 SWITCHYARD=1

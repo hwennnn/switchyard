@@ -1,31 +1,32 @@
 {% extends "base.html" %}
-{% set root = nav.homepage.url | url %}
-{% set home_link = '' if page and page.is_homepage else root %}
+{% set landing = page and page.is_homepage %}
 {% block extrahead %}
   <script defer src="{{ 'assets/site.js' | url }}"></script>
 {% endblock %}
 {% block header %}
 <header class="md-header" data-md-component="header">
   <nav class="yard-nav" aria-label="Main">
-    <a class="brand" href="{{ root }}"><img src="{{ 'assets/logo.svg' | url }}" width="26" height="26" alt="">Switchyard</a>
-    {% if not page or not page.is_homepage %}
+    <a class="brand" href="{{ '.' | url }}"><img src="{{ 'assets/logo.svg' | url }}" width="26" height="26" alt="">Switchyard</a>
+    {% if landing %}
+      <a class="index-link" href="{{ 'docs/' | url }}">Docs</a>
+    {% else %}
       <button id="menu" hidden aria-haspopup="dialog" aria-controls="drawer">☰ Docs</button>
+      <noscript><a href="{{ 'docs/' | url }}">Docs</a></noscript>
     {% endif %}
-    <a class="index-link" href="{{ home_link }}#switchyard-docs">Docs</a>
-    <a class="wide" href="{{ home_link }}#fast-start">Quickstart</a>
-    <a class="wide" href="{{ 'MCP/' | url }}">MCP</a>
     <button id="search" class="md-icon" aria-label="Search docs" aria-keyshortcuts="Meta+k Control+k /">
       {% include ".icons/material/magnify.svg" %}<span>Search</span><kbd>⌘ K</kbd>
     </button>
     {% include "partials/search.html" %}
     {% include "partials/palette.html" %}
     {% include "partials/javascripts/palette.html" %}
-    <a class="md-icon" href="https://github.com/hwennnn/switchyard" aria-label="Switchyard on GitHub">
-      {% include ".icons/fontawesome/brands/github.svg" %}
-    </a>
+    {% if not landing %}
+      <a class="md-icon" href="https://github.com/hwennnn/switchyard" aria-label="Switchyard on GitHub">
+        {% include ".icons/fontawesome/brands/github.svg" %}
+      </a>
+    {% endif %}
   </nav>
-  {% if page and not page.is_homepage %}
-    <button class="location" aria-haspopup="dialog" aria-controls="drawer">
+  {% if page and not landing and page.toc and page.url != 'docs/' %}
+    <button class="location" hidden aria-haspopup="dialog" aria-controls="drawer">
       {{ page.title }} <span>On this page</span> {% include ".icons/material/chevron-down.svg" %}
     </button>
   {% endif %}
@@ -33,30 +34,28 @@
 {% endblock %}
 
 {% block site_nav %}
-  {% if not page or not page.is_homepage %}
+  {% if not landing %}
     <nav class="guide-list" aria-label="Documentation">
       <strong>Start here</strong>
-      <a href="{{ root }}#switchyard-docs">{% include ".icons/material/book-open-outline.svg" %}Docs index</a>
-      <a href="{{ root }}#fast-start">{% include ".icons/material/train.svg" %}Fast Start</a>
-      {% for item in nav if not item.is_homepage %}
-        {% if loop.first %}<strong>Guides</strong>{% endif %}
+      {% for item in nav %}
+        {% if item.url == 'MCP/' %}<strong>Guides</strong>{% endif %}
         {% if item.url == 'API/' %}<strong>Reference</strong>{% endif %}
-        {% set icon = {'MCP/': 'connection', 'AGENT_INTERFACE/': 'robot-outline', 'ARCHITECTURE/': 'source-branch', 'API/': 'console'}[item.url] %}
+        {% set icon = {
+          'docs/': 'book-open-outline', 'docs/quickstart/': 'train',
+          'MCP/': 'connection', 'AGENT_INTERFACE/': 'robot-outline',
+          'ARCHITECTURE/': 'source-branch', 'API/': 'console'
+        }[item.url] %}
         <a href="{{ item.url | url }}"{% if item.active %} aria-current="page"{% endif %}>
           {% include ".icons/material/" ~ icon ~ ".svg" %}{{ item.title }}
         </a>
       {% endfor %}
-      <a href="{{ 'API/' | url }}#switchyardtoml">{% include ".icons/material/tune.svg" %}Configuration</a>
-      <a class="drawer-link" href="https://github.com/hwennnn/switchyard">GitHub ↗</a>
     </nav>
-    {% if page and page.toc %}
+    {% if page and page.toc and page.url != 'docs/' %}
       <nav class="outline" aria-label="On this page">
         <strong>On this page</strong>
         {% set title = page.toc | first %}
-        <a href="{{ title.url }}">Overview</a>
-        {% for section in title.children recursive %}
-          <a href="{{ section.url }}" class="level-{{ section.level }}">{{ section.title }}</a>
-          {% if section.children %}{{ loop(section.children) }}{% endif %}
+        {% for section in title.children %}
+          <a href="{{ section.url }}">{{ section.title }}</a>
         {% endfor %}
       </nav>
     {% endif %}
@@ -71,16 +70,13 @@
     <svg width="33" height="16" viewBox="0 0 33 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
       <path d="M0 13H33"/><path d="M0 13H8C18 13 15 3 25 3H33" stroke="var(--orange)"/>
     </svg>
-    {% if page.url == 'API/' %}Reference{% else %}Guide {{ '%02d' | format(nav.pages.index(page)) }}{% endif %}
+    {% if page.url == 'docs/' %}Manual{% elif page.url == 'API/' %}Reference{% else %}Guide {{ '%02d' | format(nav.pages.index(page)) }}{% endif %}
   </div>
   {{ page.content }}
-  <nav class="pager" aria-label="More documentation">
-    {% if page.previous_page %}
-      <a rel="prev" href="{{ page.previous_page.url | url }}"><small>← Previous</small>{{ page.previous_page.title }}</a>
-    {% endif %}
-    {% if page.next_page %}
+  {% if page.next_page and page.url != 'docs/' %}
+    <nav class="pager" aria-label="More documentation">
       <a rel="next" href="{{ page.next_page.url | url }}"><small>Next →</small>{{ page.next_page.title }}</a>
-    {% endif %}
-  </nav>
+    </nav>
+  {% endif %}
 {% endblock %}
 {% block footer %}{% endblock %}

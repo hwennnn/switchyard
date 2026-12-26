@@ -1,11 +1,11 @@
-# Switchyard *MCP*
+# Connect Codex *with MCP* {#switchyard-mcp}
 
 Connect Codex to a trusted checkout. Preview the config, install it and
 verify the connection without starting a service.
 
-## Connect Codex {#codex}
+## Set up the connection {#codex}
 
-Start with the [Fast Start build](index.md#fast-start) on your path and a reviewed
+[Install Switchyard](docs/quickstart.md#install) and start in a checkout with a reviewed
 `switchyard.toml`. Use a persistent checkout and state directory. These examples
 use the Atlas project with a `web` service.
 
@@ -18,7 +18,8 @@ use the Atlas project with a `web` service.
 switchyard mcp install --dry-run --json
 ```
 
-Check `ok`, `would_update`, `would_register` and `config_text`. The preview
+Check `ok`, the file path in `would_update`, the alias in `would_register`
+and the launch block in `config_text`. The preview
 leaves Codex config and aliases untouched. Stop on `ok: false` and resolve
 the setup error.
 
@@ -44,7 +45,8 @@ switchyard mcp projects --json
 ```
 
 Find the alias in `projects`. Check that `root` points to your checkout.
-A `status` of `ok` confirms that `switchyard.toml` exists there.
+A `status` of `ok` confirms only that `switchyard.toml` exists there.
+Run `switchyard doctor --json` in the checkout to check its contents.
 
 </section>
 <section markdown>
@@ -143,10 +145,11 @@ from `--project <name>`. Reading resources does not initialize Switchyard state.
 
 Clients that support MCP prompts can expose ready-made Switchyard workflows:
 
-- `switchyard_runtime_handoff`: starts an agent session with the brief,
-  doctor, focused service lookup, and approval boundaries.
-- `switchyard_branch_runtime`: accepts `branch` and optional `services`
-  arguments and guides an agent through worktree creation and service startup.
+- `switchyard_runtime_handoff`: asks the agent to read the brief,
+  check setup as needed and request approval before making changes.
+- `switchyard_branch_runtime`: requires a `branch` string and accepts
+  optional `services` as a space-separated string such as `"web api"`.
+  It suggests creation only on request and startup with approval.
 
 Prompts are read-only templates. They do not create worktrees, start services,
 or write Switchyard state.
@@ -173,13 +176,17 @@ or write Switchyard state.
 - `switchyard_uncheckout`: stop canonical port mappings.
 - `switchyard_down`: stop Switchyard-managed services.
 
+For startup, mapping and stop tools, supply `services` as an array like
+`["web"]`. An empty array can affect all services. Use
+[Switchyard 0.1.2 or later](docs/quickstart.md#upgrading-from-011) for these actions.
+
 Choose service names from `configured_services`, review `configured_profiles`
 and check `env_warnings` before creating a worktree. See the
 [agent workflow](AGENT_INTERFACE.md#mcp-tool-order) for tool arguments.
 
 ## Tool Annotations
 
-Switchyard includes MCP tool annotations for safer clients:
+Tool annotations are hints. The client controls approval.
 
 - Discovery tools such as `switchyard_brief`, `switchyard_where`, and
   `switchyard_logs` are marked read-only and closed-world.

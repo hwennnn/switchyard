@@ -121,12 +121,15 @@ From a Switchyard-registered worktree, MCP defaults to that worktree's branch
 while still using the parent project as the server boundary.
 
 `switchyard mcp install` detects the project root, registers a local project alias,
-and writes the full server block to `~/.codex/config.toml`.
+and writes the server block to `$CODEX_HOME/config.toml` (default
+`~/.codex/config.toml`).
 `switchyard mcp config` registers the same alias and prints the trusted config
 snippet with `args = ["mcp", "--project", "name"]`, keeping setup free of
-hard-coded project paths. If no `switchyard` executable is visible, the snippet
-falls back to the current Python interpreter with
-`args = ["-m", "switchyard", "mcp", "--project", "name"]`. Generated MCP client
+hard-coded project paths. If there is no external `switchyard` executable,
+the current Python interpreter can launch the module with
+`args = ["-m", "switchyard", "mcp", "--project", "name"]`. If that interpreter
+is also inside the project, setup uses the bare command `switchyard`. Make
+sure the client can find a trusted installation on its PATH. Generated MCP client
 config should not contain `cwd`, `--cwd`, or an absolute project path. Keep
 approval enabled for tools that create worktrees, start port forwarders, or
 start/stop services.

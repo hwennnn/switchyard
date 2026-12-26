@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.2 - 2026-12-27
+
+- The generated Python server binds to the configured host. Existing projects
+  should check that their command includes `--bind {host}` and uses loopback.
+- Switchyard recognizes managed Python processes on macOS even when the
+  process name differs from the interpreter command. Failed stops are reported.
+- CLI and MCP lookups reject stale service records and ambiguous branch names.
+- The [manual](https://switchyard.hwendev.com/docs/) has a dedicated
+  [Quickstart](https://switchyard.hwendev.com/docs/quickstart/) with a PyPI
+  install, configuration preview and two local worktrees.
+
 ## 0.1.1 - 2026-06-23
 
 - Runtime commands execute as parsed argv without a shell, with quoted placeholders preserved.

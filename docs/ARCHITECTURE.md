@@ -1,6 +1,6 @@
 # Architecture
 
-One proxy serves both Atlas worktrees. The request’s Host header tells
+One HTTP proxy serves both Atlas worktrees. The request’s Host header tells
 Switchyard which `web` process should receive it.
 
 <figure class="routing" aria-label="Atlas HTTP routing example">
@@ -32,7 +32,7 @@ Switchyard which `web` process should receive it.
 </div>
 </figure>
 
-In the [Atlas demo](index.md#run-two-worktrees), both URLs use port **7331**.
+In the [Atlas demo](docs/quickstart.md#run-two-worktrees), both URLs use port **7331**.
 The [proxy](#local-proxy) looks up the host and receiving port in the
 [registry](#registry). It sends `web.feature-login.atlas.localhost` to
 Login on **41000** and `web.feature-search.atlas.localhost` to Search on
@@ -96,17 +96,24 @@ The second gets another available port. `switchyard up` launches each
 service in its worktree with the following settings.
 
 - `start_new_session=True`, so each service starts in a separate session.
-- stdout/stderr appended to per-service log files.
+- stdout and stderr written to a fresh service log on each managed start.
 - Dynamic `PORT` and Switchyard metadata env vars.
 
-Switchyard checks recorded process identity before stopping a service.
+`down` checks recorded process identity and stops the managed
+process group. It removes an associated checkout first. It leaves the
+shared proxy running. Only its owner should [stop the proxy](docs/quickstart.md#stop-the-demo)
+once all users are done.
 If a stop fails, inspect the [target outcomes](API.md#failed-stops).
 
 ## Local Proxy
 
 The built-in proxy listens on one local port, usually `127.0.0.1:7331`.
 
-It uses the receiving proxy port and the Host header to select a runtime.
+Unlike a service’s preferred port, this port is fixed. If another listener
+owns it, choose a free proxy port before starting. A healthy managed proxy
+can serve several projects sharing the same registry.
+
+The proxy uses the receiving proxy port and the Host header to select a runtime.
 For example, on port 7331 an incoming request might route as follows.
 
 ```txt

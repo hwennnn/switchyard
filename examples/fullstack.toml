@@ -1,5 +1,17 @@
+# Fictional Atlas stack. Adapt this template as switchyard.toml.
+# Supply all four executable scripts in Git and install their dependencies
+# in each worktree. Scripts must bind to HOST and use the first argument as
+# the port. The API also receives PostgreSQL and Redis ports, and the web
+# script receives the API URL. Handle dependency readiness in your app.
+# Ignore .worktrees/ and both env files in Git. Review links before sharing.
+#
+# isolated requires local PostgreSQL and Redis launchers with separate data
+# directories per worktree. Connect directly to their loopback ports, since
+# the HTTP proxy cannot forward database protocols. shared expects existing
+# local instances on the ports below. Use a fresh branch for each profile
+# because running peers take precedence over profile port placeholders.
 [project]
-name = "fullstack-demo"
+name = "atlas-fullstack"
 worktree_root = ".worktrees/switchyard"
 
 [env]

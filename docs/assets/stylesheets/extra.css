@@ -64,7 +64,7 @@ kbd { margin-left: 6rem; border: 1px solid var(--line); padding: 0 .25rem; borde
 .md-content { min-width: 0; overflow-wrap: anywhere }
 .md-header { container-type: inline-size }
 @container (max-width: 55rem) {
-  .yard-nav .wide, #search span, kbd { display: none }
+  #search span, kbd { display: none }
   .yard-nav { gap: .5rem }
 }
 @container (max-width: 19rem) {
@@ -103,7 +103,7 @@ body[data-md-color-scheme] {
 .md-search .md-search__input:focus-visible { outline-offset: -2px }
 .md-search .md-search-result__link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .md-typeset :is(h1,h2,h3) { font-weight: 750; color: var(--ink); letter-spacing: -.035em }
-.md-content__inner :is(p, li, td) a:not(.doc-card) {
+.md-content__inner :is(p, li, td) a {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: .17em;
@@ -111,7 +111,7 @@ body[data-md-color-scheme] {
 .md-content__inner :is(p, li, td) a:hover { color: var(--orange) }
 .md-content__inner > p:has(> strong:only-child) { margin-top: 1.75rem }
 .md-content__inner > p > strong:only-child { font-size: 1.12rem; letter-spacing: -.015em }
-.md-typeset a:not(.doc-card):hover { text-decoration: underline }
+.md-typeset a:hover { text-decoration: underline }
 .md-typeset pre {
   position: relative;
   font-size: .88rem;
@@ -192,7 +192,6 @@ body[data-md-color-scheme] {
 .guide-list a[aria-current] { background: var(--md-code-bg-color); border-radius: .3rem }
 .outline strong { padding-left: .88rem }
 .outline a { padding: .34rem 0 .34rem .85rem; border-left: 1px solid var(--line) }
-.outline .level-3 { padding-left: 1.55rem; font-size: .79rem }
 :is(.guide-list, .outline) a:hover { color: var(--accent) }
 :is(.guide-list, .outline) a[aria-current] { color: var(--accent); font-weight: 650 }
 .outline a[aria-current] { border-color: var(--orange); box-shadow: inset 2px 0 var(--orange) }
@@ -200,7 +199,8 @@ body[data-md-color-scheme] {
 .md-content__inner { font-size: 1.02rem; line-height: 1.65 }
 .chapter { display: flex; align-items: center; gap: .7rem; color: var(--accent); margin: .4rem 0 1rem }
 .md-content__inner > h1 { font-size: clamp(2.3rem, 3.6vw, 3.45rem); line-height: 1.04; margin: 0 0 1rem; letter-spacing: -.045em }
-.md-content__inner > h1 em, .overview #switchyard-docs em, .routing em {
+.md-content__inner > h1 em { margin-inline-start: .06em; letter-spacing: -.025em }
+.md-content__inner > h1 em, .routing em {
   color: var(--accent);
   font-family: Georgia, serif;
   font-weight: 400;
@@ -217,13 +217,28 @@ body[data-md-color-scheme] {
 .md-content__inner > h3 { font-size: 1.26rem; margin-top: 1.8rem }
 .md-content__inner li::marker { color: var(--orange); font-weight: 600 }
 .md-content__inner [id] { scroll-margin-top: 4.5rem }
+/* The directory uses the space otherwise reserved for the page outline. */
+.md-main__inner:has(.doc-grid) .md-content { grid-column: 2 / -1 }
+.doc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem 3rem;
+}
+.md-typeset .doc-grid h2 { font-size: 1.45rem; margin: 1rem 0 }
+.md-typeset .doc-grid ul, .md-typeset .doc-grid ul li { list-style: none; margin: 0; padding: 0 }
+.doc-grid li { border-top: 1px solid var(--line); position: relative }
+.md-typeset .doc-grid p { margin: 0; padding: .3rem 1.6rem 1.1rem 0; color: var(--muted); line-height: 1.5 }
+.md-typeset .doc-grid p:first-child { padding-block: 1.1rem 0 }
+.md-typeset .doc-grid a { text-decoration: none; font-size: 1.13rem; font-weight: 650 }
+.doc-grid a::after { content: "→"; position: absolute; inset: 0; text-align: right; padding-top: 1.1rem; color: var(--orange) }
+.doc-grid li:hover a { text-decoration: underline }
 .pager { display: flex; gap: 1rem; border-top: 1px solid var(--line); margin-top: 3rem }
 .pager a { padding-block: 1.5rem; font-weight: 650; font-size: 1.15rem }
 .pager small { margin-bottom: .3rem }
 .pager [rel="next"] { text-align: right; margin-left: auto }
 .location { display: none }
 
-.md-main__inner > .guide-list .drawer-link { display: none }
+.yard-nav noscript { display: none }
 #drawer {
   background: var(--paper);
   color: var(--ink);
@@ -242,14 +257,14 @@ body[data-md-color-scheme] {
 #drawer a { padding-block: .78rem }
 html:has(#drawer[open]) { overflow: hidden }
 @media (max-width: 78em) {
-  .md-main__inner:has(#drawer) { gap: 2rem; grid-template-columns: 11rem minmax(0, 1fr) 12rem }
+  .md-main__inner:has(#drawer) { gap: 2rem; grid-template-columns: 12rem minmax(0, 1fr) 12rem }
 }
 .md-main { container-type: inline-size }
 @container (max-width: 65rem) {
   .md-main__inner:has(#drawer) { display: block; max-width: 44rem; margin: 2rem auto 4rem }
   .md-main__inner > :is(.guide-list, .outline) { display: none }
-  .yard-nav:has(#menu:not([hidden])) .index-link { display: none }
-  .md-header .location {
+  .yard-nav noscript { display: inline-flex }
+  .md-header .location:not([hidden]) {
     display: flex;
     align-items: center;
     gap: .5rem;
@@ -389,6 +404,7 @@ html:has(#drawer[open]) { overflow: hidden }
 
 /* Command lookup and copy-free syntax signatures. */
 .command-index { margin-bottom: 2rem; border-top: 1px solid var(--line) }
+.md-content__inner > .command-index + h2 { border-top: 0; padding-top: 0; margin-top: 2rem }
 .md-typeset .command-index p {
   display: flex;
   flex-wrap: wrap;
@@ -399,8 +415,8 @@ html:has(#drawer[open]) { overflow: hidden }
   gap: .2rem 1rem;
 }
 .command-index strong { margin-left: -10rem; width: 9rem; font-size: .94rem }
-.md-typeset .command-index p a:not(.doc-card) { text-decoration: none; padding: .2rem 0 }
-.md-typeset .command-index p a:not(.doc-card):hover { text-decoration: underline }
+.md-typeset .command-index p a { text-decoration: none; padding: .2rem 0 }
+.md-typeset .command-index p a:hover { text-decoration: underline }
 .md-typeset .command-index code { background: none; color: inherit; padding: 0; font-weight: 600 }
 .md-typeset .syntax ul { margin: 0; list-style: none; border-top: 1px solid var(--line) }
 .md-typeset .syntax li { margin: 0; padding: .6rem .45rem; border-bottom: 1px solid var(--line) }
@@ -410,7 +426,7 @@ html:has(#drawer[open]) { overflow: hidden }
 @media (max-width: 40em) {
   .md-typeset .command-index p { padding: .85rem 0; gap: 0 .95rem }
   .command-index strong { margin: 0; width: 100% }
-  .md-typeset .command-index p a:not(.doc-card) { padding: .62rem 0 }
+  .md-typeset .command-index p a { padding: .62rem 0 }
   .steps section { padding-left: 0 }
   .steps section:not(:last-child)::before {
     inset: auto auto .3rem .95rem;

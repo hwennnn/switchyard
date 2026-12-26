@@ -8,7 +8,6 @@ theme:
   logo: assets/logo.svg
   favicon: assets/logo.svg
   features:
-    - navigation.sections
     - navigation.top
     - search.highlight
     - content.code.copy
@@ -41,9 +40,12 @@ markdown_extensions:
   - pymdownx.superfences
   - pymdownx.tabbed:
       alternate_style: true
+not_in_nav: |
+  /index.md
 nav:
-  - Home: index.md
-  - MCP Guide: MCP.md
-  - Agent Interface: AGENT_INTERFACE.md
-  - Architecture: ARCHITECTURE.md
-  - API Reference: API.md
+  - Docs: docs/index.md
+  - Quickstart: docs/quickstart.md
+  - Connect Codex: MCP.md
+  - Inspect a branch: AGENT_INTERFACE.md
+  - How routing works: ARCHITECTURE.md
+  - API reference: API.md
