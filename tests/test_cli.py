@@ -1688,6 +1688,16 @@ port = 8000
                 self.assertIn("env sync failed", failure["error"])
                 self.assertEqual(len(self.run_json("list")["worktrees"]), 2)
 
+    def test_blank_service_does_not_dispatch(self):
+        with patch("switchyard.cli.load_project_config", side_effect=AssertionError("dispatched")) as load:
+            for command in ("up", "down", "checkout", "uncheckout", "where", "open", "logs"):
+                for blank in ("", "  "):
+                    with self.subTest(command=command, blank=blank), redirect_stderr(StringIO()) as stderr:
+                        args = [command, "one"] if command in ("up", "checkout") else [command]
+                        self.assertEqual(main([*args, blank]), 2)
+                        self.assertIn("service must not be blank", stderr.getvalue())
+            load.assert_not_called()
+
     def test_blank_targets_never_broaden_scope_but_omission_is_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
             root = Path.cwd()

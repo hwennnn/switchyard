@@ -67,7 +67,7 @@ def _git_common_dir(path: Path) -> Path | None:
     return (path / result.stdout.rstrip("\n")).resolve()
 
 
-def _verify_start_target(root: Path, path: Path, branch: str) -> None:
+def verify_start_target(root: Path, path: Path, branch: str) -> None:
     if not path.is_dir():
         raise GitError(f"worktree does not exist: {path}; run `switchyard create {branch}` first")
     common = _git_common_dir(root)
@@ -116,7 +116,7 @@ def resolve_branch_and_worktree(
             return branch, config.root
     path = path.resolve()
     if for_start:
-        _verify_start_target(config.root, path, branch)
+        verify_start_target(config.root, path, branch)
     return branch, path
 
 

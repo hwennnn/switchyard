@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import ctypes
+import errno
+import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -56,6 +60,28 @@ def preflight_env_files(source_root: Path, worktree: Path, env: EnvConfig) -> No
             _validate_copy_tree(source, source_root.resolve(), target, set())
 
 
+def _publish_exclusive(staged: Path, target: Path) -> None:
+    """Publish a complete entry without ever replacing a concurrent writer."""
+    if staged.is_symlink():
+        target.symlink_to(staged.readlink())
+    elif staged.is_file():
+        os.link(staged, target)
+    else:
+        # Directories cannot be hard-linked. Plain rename can silently replace
+        # an empty directory, so fail closed without a no-replace primitive.
+        libc = ctypes.CDLL(None, use_errno=True)
+        src, dst = os.fsencode(staged), os.fsencode(target)
+        if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+            result = libc.renamex_np(src, dst, 0x4)  # RENAME_EXCL
+        elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+            result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+        else:
+            raise OSError(errno.ENOTSUP, "exclusive directory rename unavailable", target)
+        if result:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), target)
+
+
 def _replace_directory_entry(staged: Path, target: Path) -> None:
     # A failed rollback must outlive the staging directory, even on Ctrl-C.
     recovery = Path(tempfile.mkdtemp(dir=target.parent, prefix=".switchyard-recovery-"))
@@ -103,8 +129,13 @@ def sync_env_files(source_root: Path, worktree: Path, env: EnvConfig, force: boo
                 if not force and (target.exists() or target.is_symlink()):
                     actions.append(f"kept existing {item}")
                     continue
-                # Replacing a non-empty directory or changing its type requires a rename first.
-                if force and existing and (target.is_dir() or staged.is_dir()):
+                if not force:
+                    try:
+                        _publish_exclusive(staged, target)
+                    except FileExistsError:
+                        actions.append(f"kept existing {item}")
+                        continue
+                elif existing and (target.is_dir() or staged.is_dir()):
                     _replace_directory_entry(staged, target)
                 else:
                     staged.replace(target)

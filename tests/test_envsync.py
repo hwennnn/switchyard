@@ -10,6 +10,53 @@ from switchyard.envsync import sync_env_files
 
 
 class EnvSyncTests(unittest.TestCase):
+    def test_late_writer_wins_without_force(self):
+        for kind in ("file", "link", "directory"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                tree = root / "tree"
+                tree.mkdir()
+                source, target = root / "item", tree / "item"
+                if kind == "directory":
+                    source.mkdir()
+                    (source / "child").write_text("source")
+                else:
+                    source.write_text("source")
+                env = EnvConfig(link=["item"]) if kind == "link" else EnvConfig(copy=["item"])
+                original = Path.is_symlink
+                published = []
+
+                def race(path):
+                    result = original(path)
+                    if path == target and not published and list(tree.glob(".switchyard-env-*/new")):
+                        if kind == "link":
+                            (tree / "notes").write_text("edited")
+                            target.symlink_to("notes")
+                        elif kind == "directory":
+                            target.mkdir()
+                        else:
+                            target.write_text("edited")
+                        published.append(target.lstat().st_ino)
+                    return result
+
+                with patch.object(Path, "is_symlink", race):
+                    actions = sync_env_files(root, tree, env)
+                self.assertEqual(published, [target.lstat().st_ino])
+                self.assertEqual(actions, ["kept existing item"])
+                if kind == "link":
+                    self.assertEqual(target.readlink(), Path("notes"))
+                if kind == "directory":
+                    self.assertEqual(list(target.iterdir()), [])
+                else:
+                    self.assertEqual(target.read_text(), "edited")
+                    self.assertEqual(source.read_text(), "source")
+                self.assertFalse(list(tree.glob(".switchyard-*")))
+                if kind == "directory":
+                    target.rmdir()
+                    self.assertEqual(sync_env_files(root, tree, env), ["copied item"])
+                    self.assertEqual((target / "child").read_text(), "source")
+                    self.assertFalse(list(tree.glob(".switchyard-*")))
+
     def test_links_and_copies_env_files(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "root"

@@ -1427,10 +1427,14 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except argparse.ArgumentError as exc:
         return fail_json(str(exc), code=2)
-    for field in ("branch", "mcp_project", "mcp_cwd", "cwd", "project", "profile"):
+    for field in ("branch", "service", "mcp_project", "mcp_cwd", "cwd", "project", "profile"):
         value = getattr(args, field, None)
         if value is not None and not value.strip():
             return fail_output(args, f"{field.removeprefix('mcp_')} must not be blank", code=2)
+    try:
+        runtime.validate_services(getattr(args, "services", None))
+    except ValueError as exc:
+        return fail_output(args, str(exc), code=2)
     try:
         return int(args.func(args))
     except (OSError, ValueError, KeyError) as exc:

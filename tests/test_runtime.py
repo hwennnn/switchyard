@@ -33,11 +33,11 @@ from switchyard.utils import command_argv, pid_running, process_matches, render_
 @contextmanager
 def mock_launch():
     with (
-        patch("switchyard.runtime.subprocess.Popen") as popen,
+        patch("switchyard.runtime.subprocess", wraps=subprocess) as module,
         patch("switchyard.runtime.track_child"),
         patch("switchyard.runtime.process_identity", return_value="mock"),
     ):
-        yield popen
+        yield module.Popen
 
 
 class LifecycleTests(unittest.TestCase):
@@ -57,6 +57,61 @@ class LifecycleTests(unittest.TestCase):
         )
         self.proxy = self.enterContext(patch("switchyard.runtime.ensure_proxy", return_value="ok"))
         self.addCleanup(stop_services, self.config, self.registry)
+
+    def test_setup_failure_reaps_direct_child(self):
+        for step in ("track_child", "process_identity"):
+            with self.subTest(step=step):
+                children = []
+                popen = subprocess.Popen
+
+                def spawn(*args, **kwargs):
+                    child = popen(*args, **kwargs)
+                    children.append(child)
+                    return child
+
+                error = OSError("setup failed")
+                try:
+                    with (
+                        patch("switchyard.runtime.subprocess.Popen", side_effect=spawn),
+                        patch.object(runtime, step, side_effect=error),
+                        patch("switchyard.utils.os.killpg", wraps=os.killpg) as killpg,
+                        self.assertRaises(Exception) as raised,
+                    ):
+                        with runtime._launch([sys.executable, "-c", "import time; time.sleep(30)"],
+                                             (self.root / "log").open("wb"), os.environ.copy()):
+                            self.fail("published without identity")
+                    self.assertIsNotNone(children[0].returncode)
+                    self.assertIs(raised.exception, error)
+                    self.assertFalse(pid_running(children[0].pid))
+                    self.assertFalse(any(call.args[1] for call in killpg.call_args_list))
+                finally:
+                    for child in children:
+                        if child.poll() is None:
+                            child.kill()
+                        child.wait(timeout=5)
+
+    def test_recheck_git_after_proxy_wait(self):
+        root = self.root.resolve()
+        subprocess.run(["git", "init", "-q", "-b", "one"], cwd=root, check=True)
+
+        def switch(config, registry):
+            subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/two"], cwd=root, check=True)
+            return "ok"
+
+        self.proxy.side_effect = switch
+        with patch.object(runtime, "_launch", side_effect=AssertionError("unrelated launch")) as launch:
+            with self.assertRaisesRegex(RuntimeError, "not on branch one"):
+                start_services(replace(self.config, root=root), self.registry, "one", root)
+            launch.assert_not_called()
+        self.assertFalse(self.registry.services())
+
+    def test_blank_services_rejected_before_runtime_dispatch(self):
+        for action in (start_services, stop_services, start_checkouts, stop_checkouts):
+            for blank in ("", "  "):
+                with self.subTest(action=action, blank=blank), self.assertRaisesRegex(ValueError, "service must not be blank"):
+                    args = [self.root] if action is start_services else []
+                    action(self.config, self.registry, "one", *args, selected=[blank])
+        self.proxy.assert_not_called()
 
     def test_idle_mcp_children_can_be_stopped_and_restarted_from_cli(self):
         preferred = self.config.services["web"].port

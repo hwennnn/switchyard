@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .config import ProjectConfig, ServiceConfig
 from .envsync import env_source_warnings
+from .gittools import verify_start_target
 from .registry import Registry
 from .utils import (
     child_pythonpath,
@@ -134,9 +135,23 @@ def _launch(argv: list[str], log, env: dict[str, str], cwd: Path | None = None):
                 raise RuntimeError(f"could not establish ownership of launched process {process.pid}")
             yield {"pid": process.pid, "process_identity": identity}
         except BaseException as exc:
-            if not stop_process_group(process.pid, identity=identity):
+            if identity:
+                stopped = stop_process_group(process.pid, identity=identity)
+            else:
+                # Waiter startup or identity capture failed. Popen still owns
+                # this direct child, but we have no authority over its group.
+                try:
+                    process.kill()
+                    process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired) as cleanup:
+                    raise RuntimeError(
+                        f"{exc}; could not reap child {process.pid}: {cleanup}. "
+                        "Inspect the process group before retrying."
+                    ) from exc
+                stopped = not group_running(process.pid)
+            if not stopped:
                 raise RuntimeError(
-                    f"launch failed and process group {process.pid} may still have workers. "
+                    f"{exc}; launch failed and process group {process.pid} may still have workers. "
                     "Inspect group membership and stop only verified workers before retrying."
                 ) from exc
             raise
@@ -233,12 +248,18 @@ def _clear_checkout(config: ProjectConfig, registry: Registry, branch: str, serv
         _stop_checkouts_locked(config, registry, branch, [service])
 
 
+def validate_services(selected: list[str] | None) -> None:
+    if any(not name.strip() for name in selected or ()):
+        raise ValueError("service must not be blank")
+
+
 def start_checkouts(
     config: ProjectConfig,
     registry: Registry,
     branch: str,
     selected: list[str] | None = None,
 ) -> list[str]:
+    validate_services(selected)
     with registry.exclusive_project_lock(config.root), registry.exclusive_lock("ports"):
         registry.check_branch(config.root, branch)
         return _start_checkouts_locked(config, registry, branch, selected)
@@ -335,6 +356,7 @@ def stop_checkouts(
     branch: str | None = None,
     selected: list[str] | None = None,
 ) -> list[str]:
+    validate_services(selected)
     with registry.exclusive_project_lock(config.root):
         registry.check_branch(config.root, branch)
         return _stop_checkouts_locked(config, registry, branch, selected)
@@ -429,6 +451,7 @@ def start_services(
     selected: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> list[str]:
+    validate_services(selected)
     with registry.exclusive_project_lock(config.root):
         registry.check_branch(config.root, branch)
         return _start_services_locked(config, registry, branch, worktree, selected, extra_env)
@@ -540,6 +563,9 @@ def _launch_services(
             if other_name in peer_ports:
                 env[f"SWITCHYARD_{env_name}_PORT"] = str(peer_ports[other_name])
 
+        # The checkout may have changed during lock acquisition, proxy startup
+        # or an earlier service launch in the same batch.
+        verify_start_target(config.root, worktree, branch)
         with _launch(command_argv(command), private_write_binary(log_path), env, worktree) as child:
             record = build_service_record(config, service, branch, worktree, port, command, log_path, child["pid"])
             registry.upsert_service(config, {**record, **child})
@@ -554,6 +580,7 @@ def stop_services(
     branch: str | None = None,
     selected: list[str] | None = None,
 ) -> list[str]:
+    validate_services(selected)
     with registry.exclusive_project_lock(config.root):
         registry.check_branch(config.root, branch)
         return _stop_services_locked(config, registry, branch, selected)
