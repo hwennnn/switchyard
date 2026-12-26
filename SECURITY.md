@@ -2,27 +2,42 @@
 
 Switchyard runs local developer commands. Treat `switchyard.toml` as executable configuration.
 
-## Defaults
+On PyPI 0.1.1 the generated Python server can listen on all interfaces.
+On macOS, a stale record reported by `down` can leave a listener running.
+Use the [Quickstart preview](https://switchyard.hwendev.com/docs/quickstart/)
+before running any service. Verify the listener and its owner independently.
+Stop only a confirmed process through its original launcher or supervisor.
 
-- Binds to `127.0.0.1` by default.
+## Local defaults
+
+- The proxy binds to `127.0.0.1` by default.
 - Does not expose services publicly through its proxy. Child processes can
   ignore `HOST`. Review their bind arguments and the files they serve.
 - Rejects proxy and service bind hosts outside `127.0.0.1`, `localhost`, or `::1`.
 - Does not use ngrok, Tailscale, or LAN sharing in v0.
-- Does not scan secret files; env sync only links/copies files you explicitly configure.
+- Review generated env links before creation. Env sync uses the configured paths.
 - Rejects env file paths that escape the project/worktree.
 - Serializes runtime operations per project to reduce port/state races.
 - Treat a PID or matching command line alone as insufficient proof of ownership.
 - Pins MCP tool calls to the server startup directory or registered worktrees.
 - Parses service commands with shell-like quoting and executes them without a shell.
-- Refuses to proxy or read registry-tampered paths outside loopback/log boundaries.
+- Treat the local registry as trusted input. Keep other users from modifying it.
+
+## Local state
+
+By default, `~/.switchyard` holds `state.json`, logs and managed worktrees.
+Use a private `SWITCHYARD_HOME` to change this location. A configured
+`project.worktree_root` can place worktrees elsewhere. Keep that directory
+out of Git when it is inside a checkout. Worktrees share a user account and
+can share credentials. Logs, error excerpts and MCP responses can contain
+private paths or application data. Redact them before sharing.
 
 ## Reporting
 
 Report vulnerabilities through GitHub private vulnerability reporting when it is
-enabled for the repository. If private reporting is unavailable, open a minimal
-public issue asking for a private security contact; do not include exploit
-details or local secrets in the issue.
+enabled for the repository. If private reporting is unavailable, ask for a
+private security contact in a minimal public issue. Keep technical details and
+local secrets private.
 
 ## Local Secrets
 
@@ -68,20 +83,32 @@ script from `switchyard.toml`.
 
 ## MCP
 
-Generate MCP setup from inside the trusted project:
+Preview setup from inside a trusted project with
+`switchyard mcp install --dry-run --json`. The preview does not register
+an alias. Both setup commands below register an alias, so choose one.
+
+To write the server block to `$CODEX_HOME/config.toml` (default
+`~/.codex/config.toml`), run
 
 ```sh
 switchyard mcp install
+```
+
+To print the block for manual setup, run
+
+```sh
 switchyard mcp config
 ```
 
 The installed/generated config pins project lookup to a local project alias
 registered from the detected root. The generated TOML uses
 `args = ["mcp", "--project", "name"]`, so normal setup should not require
-hard-coded path arguments, `cwd`, or `--cwd` in MCP client config. If no
-`switchyard` executable is visible, setup falls back to the current Python
-interpreter with `args = ["-m", "switchyard", "mcp", "--project", "name"]`
-while still resolving the project through the alias. Direct `switchyard mcp`
+hard-coded path arguments, `cwd`, or `--cwd` in MCP client config.
+Setup skips project-local executables. Without an external Switchyard executable, setup can use the
+current Python interpreter with
+`args = ["-m", "switchyard", "mcp", "--project", "name"]`. If that interpreter
+is also project-local, the client must resolve `switchyard` on its PATH.
+Direct `switchyard mcp`
 startup from a project or child directory auto-pins to the nearest
 `switchyard.toml`. Tool calls can only load the alias's project, subdirectories
 under it, or worktrees already registered for that project.
@@ -103,5 +130,5 @@ MCP resources such as `switchyard://project/brief`,
 `switchyard://project/doctor`, and `switchyard://agent/guide` are read-only and
 do not initialize Switchyard state.
 MCP prompts such as `switchyard_runtime_handoff` and
-`switchyard_branch_runtime` are read-only templates; runtime changes still
-happen only through the mutation tools above.
+`switchyard_branch_runtime` are read-only templates. Review any actions a
+client proposes after reading them.

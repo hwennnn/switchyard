@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -19,6 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_NAME = "switchyard.toml"
+SITE = "https://switchyard.hwendev.com/"
+MANUAL = SITE + "docs/"
 
 
 class CheckError(RuntimeError):
@@ -91,7 +94,8 @@ def check_metadata() -> None:
     require("Programming Language :: Python :: 3.13" in classifiers, "classifiers should advertise Python 3.13")
     urls = project["urls"]
     require(urls["Repository"] == "https://github.com/hwennnn/switchyard", "repository URL missing")
-    require(urls["Documentation"].endswith("#readme"), "documentation URL should point at README")
+    require(project["readme"] == "README.md", "PyPI should use the repository README")
+    require(urls["Documentation"] == MANUAL, "Documentation should open the manual")
     scripts = project["scripts"]
     require(scripts["switchyard"] == "switchyard.cli:main", "switchyard console script missing")
     require(scripts["sy"] == "switchyard.cli:main", "sy console script missing")
@@ -99,136 +103,54 @@ def check_metadata() -> None:
     ok("package metadata")
 
 
+def check_install_docs(readme: str, home: str, quickstart: str) -> None:
+    command = "pipx install switchyard-dev"
+    for name, page in [("README", readme), ("home", home), ("Quickstart", quickstart)]:
+        require(not re.search(r"git\+|switchyard\.git@|/commit/[0-9a-f]{7,}|Git build|pinned build", page, re.I),
+                f"{name} should not recommend a Git build")
+    require(not re.search(r"\b0\.1\.1\b|before installing|pipx (install|runpip)|workaround", home, re.I),
+            "keep setup instructions in the manual")
+    for name, page in [("README", readme), ("Quickstart", quickstart)]:
+        installs = re.findall(r"\bpipx[ \t]+install\b.*", page)
+        require(installs == [command] and not re.search(r"git clone|pip install|pipx ensurepath", page),
+                f"{name} needs one PyPI install path")
+        require(page.index(command) < page.find("switchyard --version") < page.find("switchyard init --dry-run"),
+                f"{name} should verify the install then preview configuration")
+    for needle in ["3.11", "Git", "`sy`", "switchyard.toml", "approval", "switchyard brief --json",
+                   "switchyard://project/brief"]:
+        require(needle in readme, f"README missing {needle}")
+    links = re.findall(r"\]\(([^)]+)\)", readme)
+    for target in [MANUAL, MANUAL + "quickstart/", MANUAL + "quickstart/#run-two-worktrees", SITE + "MCP/", SITE + "API/"]:
+        require(target in links, f"README missing link to {target}")
+    for link in links:
+        require(link.startswith("https://"), f"README needs an absolute URL for PyPI: {link}")
+
+
+def check_manual_navigation(config: str, home: str, navigation: str, manual: str, quickstart: str,
+                            guides: tuple[str, ...] = ()) -> None:
+    nav = ("\n" + config).partition("\nnav:")[2]
+    for page in ["docs/index.md", "docs/quickstart.md", "API.md", "MCP.md", "AGENT_INTERFACE.md", "ARCHITECTURE.md"]:
+        require(re.search(r"(?<![\w/])" + re.escape(page) + r"(?![\w.])", nav), f"mkdocs nav missing {page}")
+    require(not re.search(r"(?<![\w/])index\.md\b", nav), "landing page should not appear in manual navigation")
+    require("docs/quickstart" in home, "landing page missing Quickstart link")
+    require("docs/" in navigation, "navigation missing manual link")
+    require(re.search(r"quickstart(?:\.md|/)", manual, re.I), "manual should link to Quickstart")
+    for guide in ["API", "MCP"]:
+        require(guide + ".md" in manual or guide + "/" in manual, f"manual missing {guide} link")
+    require("run-two-worktrees" in quickstart or "run two worktrees" in quickstart.lower(),
+            "Quickstart missing two-worktree walkthrough")
+    landing = r"(?:index\.md|\{\{\s*(?:root|home_link)\s*\}\}|(?<![\w-])/)"
+    for page in [nav, home, navigation, manual, quickstart, *guides]:
+        require(not re.search(r"#(?:fast-start|switchyard-docs)|" + landing + r"#(?:quick-?start|run-two-worktrees)", page),
+                "docs navigation should not jump to landing page sections")
+
+
 def check_public_docs() -> None:
     readme = read("README.md")
-    require(
-        "[![MCP](https://img.shields.io/badge/MCP-stdio-5f43e9)](https://github.com/hwennnn/switchyard/blob/main/docs/MCP.md)" in readme,
-        "README MCP badge should use an absolute GitHub URL",
-    )
-    require(
-        "[![License](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/hwennnn/switchyard/blob/main/LICENSE)" in readme,
-        "README license badge should use an absolute GitHub URL",
-    )
-    require(
-        "Give each AI agent worktree its own local HTTP runtime" in readme,
-        "README headline should focus on the shipped local HTTP runtime",
-    )
-    require("Run every AI coding task" not in readme, "README headline should not overclaim task coverage")
-    require("## Local Trust Model" in readme, "README should put the local trust model near the top")
-    for needle in [
-        "No telemetry.",
-        "No cloud account or hosted control plane.",
-        "Binds to loopback by default and rejects non-loopback service/proxy hosts.",
-        "Does not expose public tunnels, LAN sharing, ngrok, or Tailscale endpoints.",
-        "Treats `switchyard.toml` service commands as executable local project code.",
-        "Links or copies only configured env paths, and rejects env paths outside the project/worktree.",
-    ]:
-        require(needle in readme, f"README local trust model missing {needle!r}")
-    require("pipx install switchyard-dev" in readme, "README should lead with PyPI install")
-    require("python3 -m pip install switchyard-dev" in readme, "README should document pip install")
-    require("The package distribution name is `switchyard-dev`" in readme, "README should document the PyPI distribution name")
-    require("installed commands are\n`switchyard` and `sy`" in readme, "README should document installed console commands")
-    require("For source development:" in readme, "README should keep source install as the development path")
-    require("git clone https://github.com/hwennnn/switchyard.git" in readme, "README source install should include clone URL")
-    require("Switchyard is pre-release. Install from source today:" not in readme, "README long description should be publish-ready")
-    require("once published" not in readme.lower(), "README should not imply the PyPI package is unavailable")
-    require("reserved as `switchyard-dev`" not in readme, "README should not imply a reserved package name")
-    require(
-        "[examples directory](https://github.com/hwennnn/switchyard/tree/main/examples)" in readme,
-        "README examples link should use an absolute GitHub URL",
-    )
-    require(
-        "[API reference](https://github.com/hwennnn/switchyard/blob/main/docs/API.md)" in readme,
-        "README should link the API reference",
-    )
-    require("](docs/MCP.md)" not in readme, "README should not use relative MCP badge links")
-    require("](LICENSE)" not in readme, "README should not use relative license badge links")
-    require("See `examples/`" not in readme, "README should not use a relative examples link in PyPI-facing copy")
-    require("switchyard mcp" in readme, "README should document MCP")
-    require("switchyard mcp install" in readme, "README should document one-command MCP setup")
-    require("switchyard mcp config" in readme, "README should document copy-paste MCP setup")
-    require(
-        "switchyard mcp config [--name name] [--force] [--json]" in readme,
-        "README command reference should keep MCP config path-free",
-    )
-    require(
-        "switchyard mcp install [--name name] [--dry-run] [--force] [--json]" in readme,
-        "README command reference should keep MCP install path-free",
-    )
-    require("[--cwd other-checkout]" not in readme, "README command reference should not advertise cwd setup")
-    require("switchyard mcp config --json" in readme, "README should document machine-readable MCP config setup")
-    require("switchyard mcp install --dry-run --json" in readme, "README should document machine-readable MCP install dry run")
-    require("[mcp_servers.name.env]" in readme and "SWITCHYARD_HOME" in readme, "README should document MCP setup env preservation")
-    require("switchyard mcp projects --json" in readme, "README should document MCP alias inspection")
-    require("switchyard mcp smoke --json" in readme, "README should document MCP setup smoke")
-    require("`home` and `state_path`" in readme, "README should document MCP alias registry metadata")
-    require("unless you pass\n`--force`" in readme, "README should document MCP alias collision safety")
-    require('args = ["mcp", "--project", "name"]' in readme, "README should document alias-based MCP config args")
-    require('args = ["-m", "switchyard", "mcp", "--project", "name"]' in readme, "README should document Python MCP launch fallback")
-    require("current" in readme and "Python" in readme and "interpreter" in readme, "README should explain the MCP launch fallback")
-    require("nearest `switchyard.toml`" in readme, "README should document pathless MCP launch")
-    require(
-        "Switchyard-registered worktree" in readme and "parent\nproject as the server boundary" in readme,
-        "README should document MCP startup from registered worktrees",
-    )
-    require(
-        "does not" in readme and "emit `cwd`, `--cwd`, or an absolute project path" in readme,
-        "README should explicitly reject path-based MCP client setup",
-    )
-    require("switchyard_create" in readme and "switchyard_list" in readme, "README should document MCP worktree tools")
-    require("switchyard_checkout" in readme and "switchyard_uncheckout" in readme, "README should document MCP checkout tools")
-    require("switchyard skill install" in readme, "README should document bundled skill install")
-    require("switchyard init [--force] [--dry-run] [--json]" in readme, "README should document machine-readable init")
-    require("switchyard doctor --json" in readme, "README should document machine-readable doctor")
-    require("env_warnings" in readme, "README should document doctor env warnings")
-    require("switchyard list [--json]" in readme, "README should document machine-readable worktree list")
-    require("switchyard logs [service] [--branch branch] [-n lines] [-f] [--json]" in readme, "README should document machine-readable logs")
-    require("tool annotations" in readme, "README should document MCP tool annotations")
-    require("MCP clients that prefer resources" in readme, "README should document MCP resources")
-    require("switchyard://project/brief" in readme, "README should document project brief resource")
-    require("switchyard://project/doctor" in readme, "README should document project doctor resource")
-    require("switchyard://agent/guide" in readme, "README should document agent guide resource")
-    require("These MCP resources do not initialize Switchyard state" in readme, "README should document read-only resource state behavior")
-    require("MCP clients that expose prompts" in readme, "README should document MCP prompts")
-    require("switchyard_runtime_handoff" in readme, "README should document runtime handoff prompt")
-    require("switchyard_branch_runtime" in readme, "README should document branch runtime prompt")
-    require("Agents should usually read `switchyard://project/brief` first" in readme, "README should teach resource-first MCP flow")
-    require("Agents should usually call `switchyard_brief` first" not in readme, "README should not teach tool-first MCP flow")
-    require("## Status" in readme, "README should include current project status")
-    require("Stdio MCP tools, resources, and prompts" in readme, "README status should mention shipped MCP resources and prompts")
-    require("MCP initialize + doctor" in readme, "README should document benchmark guardrails")
-    require("estimated tokens" in readme, "README should document agent context budget guardrail")
-    require("The full release gate also builds and install-smokes the wheel" in readme, "README should separate package gate from benchmark table")
-    require("wheel artifact under 350 KB" in readme, "README should document wheel size gate")
-    require("From a repository checkout:" in readme, "README should qualify repo-only release scripts")
-    require("python3 scripts/benchmark.py --runs 3" in readme, "README should document benchmark reproduction")
-    require("python3 scripts/release_check.py" in readme, "README should document release readiness reproduction")
-    require("switchyard mcp smoke [project] [--nested path] [--name name] [--json]" in readme, "README should document MCP smoke command")
-    require("switchyard-dev" in readme, "README should document publish package name")
-    require("brief --json" in readme, "README should show agent-readable state")
-    require("`configured_services`" in readme, "README should document configured services in brief output")
-    require(
-        "`brief --json` and `switchyard://project/brief` include" in readme,
-        "README should document configured services in brief/resource output",
-    )
-    require("They also include `env_warnings`" in readme, "README should document brief env warnings")
-    require('command = "npm run dev -- --port {port}"' in readme, "README should show explicit dynamic port command")
-    require("Service commands should either honor `PORT`/`HOST`" in readme, "README should document service port contract")
-    require("Does not replace existing env targets by default" in readme, "README should document env replacement default")
-    require("registered worktree" in readme, "README should document registered worktree context")
-    require('worktree_root = ".worktrees/switchyard"' in readme, "README should document optional worktree_root")
-    require('"configured_services"' in readme, "README should show configured service names in brief output")
-    require('"checkouts"' in readme, "README should show checkout state in brief output")
-    require('"env_warnings"' in readme, "README should show env warnings in brief output")
-    require("No public tunnels" in readme, "README should state local-first safety")
-    require(
-        "Rejects proxy and service hosts outside loopback" in readme,
-        "README should document loopback host enforcement",
-    )
-    require("Scopes stop actions to the current registered worktree branch" in readme, "README should document scoped stop safety")
     require((ROOT / "docs/MCP.md").exists(), "docs/MCP.md missing")
     require((ROOT / "docs/API.md").exists(), "docs/API.md missing")
-    require((ROOT / "docs/index.md").exists(), "docs index missing")
+    for page in ["index.md", "docs/index.md", "docs/quickstart.md"]:
+        require((ROOT / "docs" / page).is_file(), f"docs/{page} missing")
     require((ROOT / "docs/assets/logo.svg").exists(), "docs logo missing")
     require((ROOT / "docs/assets/stylesheets/extra.css").exists(), "docs stylesheet missing")
     require((ROOT / "mkdocs.yml").exists(), "mkdocs config missing")
@@ -285,6 +207,7 @@ def check_public_docs() -> None:
     require("Do not replace existing env targets unless" in agents, "AGENTS.md should teach env replacement safety")
     require("Do not edit tracked `.env` files." not in agents, "AGENTS.md should not forbid explicit env replacement")
     for doc_name, doc_text in [("docs/MCP.md", mcp_doc), ("docs/AGENT_INTERFACE.md", agent_interface)]:
+        doc_text = " ".join(doc_text.split())
         require("switchyard://project/brief" in doc_text, f"{doc_name} should document MCP project brief resource")
         require("switchyard://project/doctor" in doc_text, f"{doc_name} should document MCP project doctor resource")
         require("switchyard://agent/guide" in doc_text, f"{doc_name} should document MCP agent guide resource")
@@ -307,6 +230,8 @@ def check_public_docs() -> None:
     require("Use `switchyard_brief` before reading logs" not in agent_interface, "docs/AGENT_INTERFACE.md should not teach tool-first flow")
     require((ROOT / "tests/fixtures/mcp_readonly_smoke.jsonl").exists(), "MCP read-only compatibility fixture missing")
     require((ROOT / "tests/fixtures/mcp_action_smoke.jsonl").exists(), "MCP action compatibility fixture missing")
+    for command in ["python3 -m pip install -e .", "python3 scripts/benchmark.py --runs 3"]:
+        require(command in contributing, f"CONTRIBUTING missing {command}")
     require("tests/fixtures/mcp_*.jsonl" in contributing, "CONTRIBUTING should point MCP work at compatibility fixtures")
     require("python3 scripts/release_check.py --skip-package" in contributing, "CONTRIBUTING should document normal PR release gate")
     require("python3 scripts/release_check.py" in contributing, "CONTRIBUTING should document full release gate")
@@ -327,15 +252,19 @@ def check_public_docs() -> None:
     docs_workflow = read(".github/workflows/docs.yml")
     mkdocs_config = read("mkdocs.yml")
     docs_index = read("docs/index.md")
-    require("site_url: https://hwennnn.github.io/switchyard/" in mkdocs_config, "mkdocs should set the GitHub Pages URL")
+    home = docs_index + "\n" + read("docs/.overrides/home.html")
+    manual = read("docs/docs/index.md")
+    quickstart = read("docs/docs/quickstart.md")
+    navigation = read("docs/.overrides/main.html")
+    home_script = ROOT / "docs/assets/home.js"
+    check_install_docs(readme, home + "\n" + (home_script.read_text() if home_script.exists() else ""), quickstart)
+    check_manual_navigation(mkdocs_config, home, navigation, manual, quickstart,
+                            (api_doc, mcp_doc, architecture, agent_interface))
+    require("site_url: https://hwennnn.github.io/switchyard/" in mkdocs_config, "keep the Pages build under /switchyard/")
     require("strict: true" in mkdocs_config, "mkdocs should build in strict mode")
     require("name: material" in mkdocs_config, "mkdocs should use the Material theme")
     require("assets/stylesheets/extra.css" in mkdocs_config, "mkdocs should load the Switchyard stylesheet")
     require("assets/logo.svg" in mkdocs_config, "mkdocs should use the Switchyard logo")
-    for page in ["API.md", "MCP.md", "AGENT_INTERFACE.md", "ARCHITECTURE.md"]:
-        require(page in mkdocs_config, f"mkdocs nav missing {page}")
-    require("doc-grid" in docs_index and "doc-card" in docs_index, "docs index should use card navigation")
-    require("API Reference" in docs_index and "MCP Guide" in docs_index, "docs index should link core docs")
     require("Publishing And CI/CD" not in docs_index and "Release checklist" not in docs_index, "docs index should not expose maintainer release docs")
     require("name: Docs" in docs_workflow, "docs workflow should be named Docs")
     require("pages: write" in docs_workflow and "id-token: write" in docs_workflow, "docs workflow should have Pages permissions")
@@ -429,6 +358,7 @@ def check_public_docs() -> None:
     require('data["env"]["SWITCHYARD_HOME"]' in release_workflow, "release workflow should verify generated MCP SWITCHYARD_HOME env")
     require("[mcp_servers.switchyard.env]" in release_workflow, "release workflow should verify generated MCP env table")
     require('cwd = "$smoke_project"' not in release_workflow, "release workflow should not expect Codex cwd MCP config")
+    api_text = " ".join(api_doc.split())
     for needle in [
         "CLI",
         "JSON Outputs",
@@ -441,9 +371,12 @@ def check_public_docs() -> None:
         "switchyard_create",
         "switchyard mcp install",
         "args = [\"mcp\", \"--project\", \"name\"]",
-        "Generated config should not contain `cwd`, `--cwd`, or an absolute project\npath.",
+        "absolute project path", "`--cwd`", "switchyard skill install", "switchyard mcp smoke",
+        "switchyard init", "switchyard doctor", "switchyard list", "switchyard logs",
+        "configured_services", "checkouts", "env_warnings", "HOST", "PORT", "--force-env",
+        "switchyard_list", "switchyard_checkout", "switchyard_uncheckout",
     ]:
-        require(needle in api_doc, f"docs/API.md missing {needle!r}")
+        require(needle in api_text, f"docs/API.md missing {needle!r}")
     require("Validate release tag" in release_workflow, "release workflow should validate release tag")
     require("GITHUB_REF_TYPE" in release_workflow, "release workflow should require a tag ref")
     require("CHANGELOG.md must finalize" in release_workflow, "release workflow should require finalized changelog")
@@ -477,7 +410,7 @@ def check_security_docs() -> None:
     require("local project alias" in security, "SECURITY.md should document MCP alias pinning")
     require("current" in security and "Python" in security and "interpreter" in security, "SECURITY.md should document MCP launch fallback")
     require("nearest" in security and "`switchyard.toml`" in security, "SECURITY.md should document pathless MCP launch")
-    require("registered worktree" in security and "parent\nproject as its boundary" in security, "SECURITY.md should document MCP worktree startup boundary")
+    require("registered worktree" in security and "parent project as its boundary" in " ".join(security.split()), "SECURITY.md should document MCP worktree startup boundary")
     require(
         "hard-coded path arguments, `cwd`, or `--cwd`" in security,
         "SECURITY.md should reject path-based MCP client setup",
@@ -558,7 +491,10 @@ def check_skill() -> None:
 def check_examples() -> None:
     examples = sorted((ROOT / "examples").glob("*.toml"))
     require(examples, "example configs missing")
-    require('command = "npm run dev -- --port {port}"' in read("examples/switchyard.toml"), "basic example should show explicit dynamic port command")
+    basic = tomllib.loads(read("examples/switchyard.toml"))
+    for name in ("web", "api"):
+        command = basic["services"][name]["command"]
+        require("{host}" in command and "{port}" in command, f"{name} should bind to its assigned host and port")
     code = """
 from pathlib import Path
 from switchyard.config import load_config

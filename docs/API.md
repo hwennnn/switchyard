@@ -12,11 +12,16 @@ service and port settings.
 
 **Manage services** [`up`](#cli-up) [`down`](#cli-down) [`checkout`](#cli-checkout) [`uncheckout`](#cli-uncheckout) [`proxy stop`](#cli-proxy-stop)
 
-**Connect agents** [`mcp`](#cli-mcp) [`mcp config`](#cli-mcp-config) [`mcp install`](#cli-mcp-install) [`mcp projects`](#cli-mcp-projects) [`mcp smoke`](#cli-mcp-smoke) [`skill show`](#cli-skill-show) [`skill install`](#cli-skill-install)
+**Connect via MCP** [`mcp`](#cli-mcp) [`mcp config`](#cli-mcp-config) [`mcp install`](#cli-mcp-install) [`mcp projects`](#cli-mcp-projects) [`mcp smoke`](#cli-mcp-smoke)
+
+**Codex skill** [`skill show`](#cli-skill-show) [`skill install`](#cli-skill-install)
 
 </div>
 
 ## CLI
+
+The runtime commands below describe Switchyard 0.1.2.
+[Upgrading from 0.1.1?](docs/quickstart.md#upgrading-from-011)
 
 Use `switchyard` or its alias `sy` from a configured checkout, a child
 directory or a registered worktree. Use `init` before configuration.
@@ -46,6 +51,9 @@ also work outside a checkout.
 
 </div>
 
+`open` launches a browser unless you pass `--print-only`. Use
+[`where --json`](#where-json) to inspect the service behind the URL.
+
 ### Manage services
 
 <div class="syntax" markdown>
@@ -57,6 +65,15 @@ also work outside a checkout.
 - `switchyard proxy stop`{#cli-proxy-stop}
 
 </div>
+
+In `up`, the first positional argument is the branch. Name it explicitly
+when selecting individual services. With no arguments, `up` starts the
+configured services in the current checkout. At the project root,
+`down` and `uncheckout` without `--branch` span all branches. Omit service
+names only to target every matching service. A scoped `down` also removes
+the corresponding forwarder. The shared proxy stays running.
+Only its owner should [stop it](docs/quickstart.md#stop-the-demo) after
+checking for other users.
 
 ### Connect agents
 
@@ -83,9 +100,13 @@ registered directory. Resolve the mismatch before running commands there.
 
 ## JSON Outputs
 
-The examples use the [Atlas project](index.md#run-two-worktrees) at
+The examples use the [Atlas project](docs/quickstart.md#run-two-worktrees) at
 `/repo/atlas` with state in `/repo/state`. They show selected fields at
 different stages. Use paths and ports from your own results.
+
+[Doctor](#doctor-json) · [Worktrees](#list-json) · [Status](#status-json) ·
+[Brief](#brief-json) · [Where](#where-json) · [Logs](#logs-json) ·
+[Failed stops](#failed-stops) · [Setup errors](#setup-error-envelopes)
 
 ### `doctor --json`
 
@@ -96,7 +117,6 @@ the path in `project_root`.
 ```json
 {
   "ok": true,
-  "switchyard": "0.1.1",
   "home": "/repo/state",
   "project": {
     "name": "atlas",
@@ -134,7 +154,9 @@ Use `branch` for commands and `slug` for the hostname.
 ### `status --json`
 
 Use `switchyard status --branch feature/login --json` to narrow the results.
-A running process may still be starting its HTTP listener.
+A running process may still be starting its HTTP listener. A stale record
+means Switchyard cannot confirm a running process. Check the listener
+separately before reusing a port.
 
 ```json
 {
@@ -156,7 +178,7 @@ A running process may still be starting its HTTP listener.
 ### `brief --json`
 
 Start with `switchyard brief feature/login --json`. The example shows a
-registered branch before startup.
+registered branch before startup, with a clean working tree.
 
 For a managed checkout, match
 the branch and service in `checkouts` and read that entry's `log_file`.
@@ -186,7 +208,8 @@ a service named `checkout-web` uses `checkout-web.log`. The `log_file` from
 switchyard where web feature/login --json
 ```
 
-Returns one verified service record with URL, port, PID and log path. Use `brief`
+Returns a service record with URL, port, PID and log path. Both the CLI
+and MCP check process identity before returning the record. Use `brief`
 for recent errors and `logs` for the branch log tail.
 
 When Switchyard verifies a canonical port mapping, both `where --json` and
@@ -204,7 +227,8 @@ switchyard logs web --branch feature/login -n 80 --json
 ```
 
 The outer `lines` is the requested count per service. Each inner `lines`
-array holds the actual tail. Omit `--json` when following with `-f`.
+array holds the actual tail. MCP returns just the `logs` envelope.
+Omit `--json` when following with `-f`.
 
 ```json
 {
@@ -245,6 +269,8 @@ only human stderr when they can represent the error safely:
 
 ## MCP Server
 
+[Resources](#mcp-resources) · [Prompts](#mcp-prompts) · [Tools](#mcp-tools)
+
 A client can launch `switchyard mcp` in the project to exchange
 newline-delimited JSON-RPC over stdio. To configure Codex, preview the
 change first and follow the [connection guide](MCP.md#codex).
@@ -262,7 +288,7 @@ args = ["mcp", "--project", "name"]
 Generated config should not contain `cwd`, `--cwd`, or an absolute project
 path. Use `switchyard mcp projects --json` to inspect local aliases.
 
-## MCP Resources
+### MCP Resources
 
 | URI | MIME type | Description |
 | --- | --- | --- |
@@ -272,31 +298,37 @@ path. Use `switchyard mcp projects --json` to inspect local aliases.
 
 Resources are read-only and do not initialize Switchyard state.
 
-## MCP Prompts
+### MCP Prompts
 
 | Prompt | Arguments | Description |
 | --- | --- | --- |
 | `switchyard_runtime_handoff` | none | Read-only starter workflow that tells an agent to inspect the project brief first. |
 | `switchyard_branch_runtime` | `branch` required, `services` optional | Read-only branch-runtime workflow for creating or starting a branch runtime. |
 
+Pass prompt `services` as a space-separated string, for example `"web api"`.
 Prompts are templates. Runtime mutations still happen only through MCP tools or
 CLI commands.
 
-## MCP Tools
+### MCP Tools
 
-| Tool | Read-only | Mutates local state | Purpose |
-| --- | --- | --- | --- |
-| `switchyard_doctor` | yes | no | Return project setup, proxy, service names, and env warnings. |
-| `switchyard_status` | yes | no | Return registered service state. |
-| `switchyard_list` | yes | no | Return registered worktrees. |
-| `switchyard_brief` | yes | no | Return compact agent runtime context. |
-| `switchyard_where` | yes | no | Return one service URL, port, PID, and log path. |
-| `switchyard_logs` | yes | no | Return recent log lines. |
-| `switchyard_create` | no | yes | Create a git worktree and sync configured env files. |
-| `switchyard_up` | no | yes | Start configured project service commands. |
-| `switchyard_checkout` | no | yes | Start canonical-port HTTP forwarders. |
-| `switchyard_uncheckout` | no | yes | Stop canonical-port HTTP forwarders. |
-| `switchyard_down` | no | yes | Stop Switchyard-managed service processes. |
+| Tool | Access | Purpose |
+| --- | --- | --- |
+| `switchyard_doctor` | Read | Return project setup, proxy, service names, and env warnings. |
+| `switchyard_status` | Read | Return registered service state. |
+| `switchyard_list` | Read | Return registered worktrees. |
+| `switchyard_brief` | Read | Return compact agent runtime context. |
+| `switchyard_where` | Read | Return one service URL, port, PID, and log path. |
+| `switchyard_logs` | Read | Return recent log lines. |
+| `switchyard_create` | Action | Create a git worktree and sync configured env files. |
+| `switchyard_up` | Action | Start configured project service commands. |
+| `switchyard_checkout` | Action | Start canonical-port HTTP forwarders. |
+| `switchyard_uncheckout` | Action | Stop canonical-port HTTP forwarders. |
+| `switchyard_down` | Action | Stop Switchyard-managed service processes. |
+
+For `up`, `down`, `checkout` and `uncheckout`, pass `services` as an array of names, for example `["web"]`.
+Omitting it or sending `[]` selects the full set (the profile selection
+for `up` with a profile). Check `messages` even on success. A busy
+canonical port can leave a checkout unmapped.
 
 The optional `cwd` must be under the project root or in one of its
 registered worktrees. It defaults to the detected root or the registered
@@ -312,14 +344,15 @@ worktree where the server started.
 
 ## `switchyard.toml`
 
-For the [Fast Start](index.md#fast-start) example, serve only the demo’s
-`public` directory. The service must honor the loopback host and assigned port.
+In the [Atlas demo](docs/quickstart.md#run-two-worktrees), serve only
+`public`. The command must honor the loopback host and assigned port.
 
 ```toml
 [project]
 name = "atlas"
 
 [services.web]
+host = "127.0.0.1"
 command = "python3 -m http.server {port} --bind {host} --directory public"
 port = 41000
 ```
@@ -367,9 +400,9 @@ REDIS_PORT = "6379"
 no explicit service names are passed. Explicit service names override the
 profile service list while still applying profile env.
 
-Profile env keys are lowercased for command placeholders. For example,
+Runtime values take precedence over profile placeholders. For example,
 `REDIS_PORT` supplies `{redis_port}` unless a running or newly allocated
-`redis` service supplies its own port. Runtime values take precedence for
+`redis` service supplies its own port. This applies to
 `{host}`, `{port}`, `{url}`, `{service}`, `{branch}`, `{branch_slug}`, `{project}`,
 `{project_slug}` and available peer URL and port placeholders. In the child
 environment, Switchyard sets `HOST` and `PORT` to the assigned values even
@@ -418,7 +451,7 @@ SWITCHYARD_HOME="$PWD/../state" switchyard status --json
 MCP setup preserves `SWITCHYARD_HOME` in generated client config when it is set
 during setup.
 
-## Compatibility Fixtures
+### Compatibility Fixtures
 
 MCP compatibility requests live in `tests/fixtures/mcp_*.jsonl`.
 `scripts/release_check.py` replays those fixtures and validates CLI JSON,

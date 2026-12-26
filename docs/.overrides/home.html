@@ -11,16 +11,9 @@
     <h1 id="pitch">Run branches<br><em>in parallel.</em></h1>
     <p>Two coding agents can share one machine without fighting over ports. Switchyard gives each Git worktree its own port, local URL and logs.</p>
     <div class="actions">
-      <a href="#fast-start">Quickstart <span aria-hidden="true">→</span></a>
+      <a href="{{ 'docs/quickstart/' | url }}">Quickstart <span aria-hidden="true">→</span></a>
       <a href="https://github.com/hwennnn/switchyard">View on GitHub <span aria-hidden="true">↗</span></a>
     </div>
-    <div class="install">
-      <button class="md-icon" id="copy" hidden>
-        {% include ".icons/material/content-copy.svg" %} Copy pipx install
-      </button>
-      <a href="#fast-start">Git build <code>75b1473</code> ↓</a>
-    </div>
-    <small role="status" id="feedback">Requires Git, Python 3.11+ and pipx</small>
   </div>
   <figure class="yard">
     {% include "tracks.html" %}
@@ -46,5 +39,17 @@
     </div>
   </figure>
 </section>
-<section class="overview md-typeset">{{ page.content }}</section>
+{# The links also recover old bookmarks without JavaScript. #}
+{% for fragment, target, label in [
+  ('switchyard-docs', 'docs/', 'Docs'),
+  ('why-it-helps', 'docs/#why-it-helps', 'Why it helps'),
+  ('get-running', 'docs/#get-running', 'Get running'),
+  ('look-it-up', 'docs/#look-it-up', 'Look it up'),
+  ('fast-start', 'docs/quickstart/', 'Quickstart'),
+  ('command', 'docs/quickstart/#install', 'Install'),
+  ('run-two-worktrees', 'docs/quickstart/#run-two-worktrees', 'Run two worktrees'),
+  ('stop-the-demo', 'docs/quickstart/#stop-the-demo', 'Stop the demo')
+] %}
+  <a class="legacy" id="{{ fragment }}" href="{{ target | url }}">Continue to {{ label }} →</a>
+{% endfor %}
 {% endblock %}

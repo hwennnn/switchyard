@@ -6,6 +6,7 @@ on:
       - main
     paths: &docs_paths
       - "docs/**"
+      - "scripts/check_docs.py"
       - "mkdocs.yml"
       - ".github/workflows/docs.yml"
   pull_request:
@@ -39,6 +40,9 @@ jobs:
 
       - name: Build docs
         run: mkdocs build --strict
+
+      - name: Check links, search results and the path into the manual
+        run: python scripts/check_docs.py site https://hwennnn.github.io/switchyard/
 
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # actions upload-pages-artifact v4
         if: &publish_main github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

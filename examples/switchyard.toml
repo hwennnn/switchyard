@@ -1,5 +1,9 @@
+# Atlas is a fictional npm app. Adapt this template as switchyard.toml.
+# Supply committed package.json scripts named dev and api, Node.js and npm.
+# Install dependencies in each worktree. Both scripts must accept --host and
+# --port. Review the optional shared env links and ignore secret files in Git.
 [project]
-name = "entropic"
+name = "atlas"
 
 [env]
 link = [".env", ".env.local"]
@@ -15,9 +19,9 @@ start = 41000
 end = 49999
 
 [services.web]
-command = "npm run dev -- --port {port}"
+command = "npm run dev -- --host {host} --port {port}"
 port = 3000
 
 [services.api]
-command = "npm run api -- --port {port}"
+command = "npm run api -- --host {host} --port {port}"
 port = 8080

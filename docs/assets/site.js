@@ -3,6 +3,17 @@ const toggle = document.querySelector("#__search")
 const query = document.querySelector(".md-search__input")
 const drawer = document.querySelector("#drawer")
 
+// Material consumes the q parameter when its initial search overlay closes.
+// Keep bookmarked URLs intact without adding another Back entry.
+const bookmark = new URL(location.href)
+if (bookmark.searchParams.has("q") && document.querySelector(".legacy, .doc-grid, #quickstart")) {
+  toggle.addEventListener("change", () => {
+    if (!toggle.checked && location.pathname === bookmark.pathname && location.hash === bookmark.hash) {
+      history.replaceState(history.state, "", bookmark)
+    }
+  }, { once: true })
+}
+
 // Material closes overlays 125 ms after navigation. Keep a newly requested
 // search open if that delayed reset arrives while the reader is typing.
 let openedAt
@@ -50,6 +61,7 @@ if (drawer) {
   const menu = document.querySelector("#menu")
   const locationButton = document.querySelector(".location")
   menu.hidden = false
+  if (locationButton) locationButton.hidden = false
   menu.addEventListener("click", () => {
     drawer.append(...panels)
     drawer.showModal()
@@ -76,20 +88,24 @@ if (drawer) {
     document.querySelectorAll("article .md-typeset__scrollwrap").forEach(panel => tables.observe(panel))
   })
 
+  if (locationButton) trackSection(locationButton, drawer)
+}
+
+function trackSection(locationButton, drawer) {
   const links = [...document.querySelectorAll(".outline a")]
   const headings = links.map(link => document.getElementById(decodeURIComponent(link.hash.slice(1))))
   let current
   function locateSection() {
-    if (document.body.hasAttribute("data-md-scrolllock")) return
+    if (drawer.open || document.body.hasAttribute("data-md-scrolllock")) return
     const top = document.querySelector(".md-header").offsetHeight + 32
     const end = window.scrollY + innerHeight >= document.documentElement.scrollHeight - 1
     const index = end ? links.length - 1 : headings.findLastIndex(h => h && h.getBoundingClientRect().top <= top)
-    const next = links[Math.max(0, index)]
+    const next = links[index]
     if (current === next) return
     current?.removeAttribute("aria-current")
     current = next
+    locationButton.querySelector("span").textContent = current?.textContent || "On this page"
     if (!current) return
-    locationButton.querySelector("span").textContent = current.textContent
     current.setAttribute("aria-current", "location")
     const panel = current.parentElement
     if (!drawer.open && panel.scrollHeight > panel.clientHeight) {
