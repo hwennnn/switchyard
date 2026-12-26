@@ -1,219 +1,184 @@
-# How Agents Use Switchyard
+# Agent *Interface* {#how-agents-use-switchyard}
 
-Switchyard is designed so agents do not need to infer local runtime state from terminal scrollback.
+Inspect a running branch without changing it. Follow `web` on
+`feature/login` from [Fast Start](index.md#run-two-worktrees).
 
-## MCP Server
+## Read a branch runtime {#best-commands-for-agents}
 
-Run Switchyard as a local stdio MCP server:
+Run these commands from the project root. For MCP, start with
+[the project brief](#mcp-tool-order).
 
-```sh
-switchyard mcp
-```
+<div class="steps inspection" markdown>
+<section markdown>
 
-When launched from a project or any child directory, `switchyard mcp` resolves
-the nearest `switchyard.toml` automatically. Avoid hard-coded
-project path args in normal MCP setup.
-When launched from a Switchyard-registered worktree, MCP resources and tools use
-the parent project config and default to that worktree's branch.
-
-For Codex, generate project-specific setup text from inside the repository:
+### Brief
 
 ```sh
-switchyard mcp install
-switchyard mcp config
+switchyard brief feature/login --json
 ```
 
-`switchyard mcp install` detects the root and writes the full server block to
-`~/.codex/config.toml`. `switchyard mcp config` prints a trusted config snippet
-using a local project alias:
+Match the branch in `services`. A name in `configured_services` alone
+does not mean it started. In its registered worktree,
+`switchyard brief --json` selects the branch automatically.
 
-```toml
-args = ["mcp", "--project", "name"]
-```
+</section>
+<section markdown>
 
-If no `switchyard` executable is visible, the snippet falls back to the current
-Python interpreter with
-`args = ["-m", "switchyard", "mcp", "--project", "name"]`. The alias keeps MCP
-client setup free of hand-written project paths. Generated Codex config should
-not contain `cwd`, `--cwd`, or an absolute project path. It uses
-`[mcp_servers.name.env]` to preserve an explicit `SWITCHYARD_HOME` from setup.
-Use
-`switchyard mcp config --json` or `switchyard mcp install --dry-run --json`
-when an agent needs machine-readable setup details or a setup error envelope. Use
-`switchyard mcp projects --json` to inspect registered aliases and confirm the
-local `home`/`state_path` used for alias lookup.
-Use `switchyard mcp smoke --json` from a configured project to verify the full
-path-free setup loop with temporary local state.
-
-Clients that support MCP resources can read stable, read-only context before
-choosing a tool:
-
-```txt
-switchyard://project/brief
-switchyard://project/doctor
-switchyard://agent/guide
-```
-
-Reading these resources does not initialize Switchyard state.
-
-Clients that support MCP prompts can expose ready-made workflows:
-
-```txt
-switchyard_runtime_handoff
-switchyard_branch_runtime
-```
-
-Prompts are read-only templates. Runtime changes still happen only through the
-mutation tools.
-
-## Codex Skill
-
-Install the bundled skill when an agent benefits from Switchyard-specific
-workflow guidance:
-
-```sh
-switchyard skill install
-```
-
-Available MCP tools:
-
-```txt
-switchyard_doctor
-switchyard_create
-switchyard_list
-switchyard_status
-switchyard_brief
-switchyard_where
-switchyard_logs
-switchyard_up
-switchyard_checkout
-switchyard_uncheckout
-switchyard_down
-```
-
-Read `switchyard://project/brief` before reading logs or guessing URLs. If MCP
-resources are unavailable, call `switchyard_brief`. Treat `switchyard_create`,
-`switchyard_up`, `switchyard_checkout`, `switchyard_uncheckout`, and
-`switchyard_down` as visible local actions because they create worktrees, start
-services, or change port mappings.
-When MCP `switchyard_uncheckout` or `switchyard_down` runs with a registered
-worktree `cwd`, an omitted branch means that worktree's branch. From the project
-root, an omitted branch still means all matching Switchyard-managed runtime
-state.
-
-## Best Commands For Agents
-
-Use:
-
-```sh
-switchyard init --dry-run --json
-switchyard doctor --json
-switchyard list --json
-```
-
-When checking setup, previewing first-run config, or reporting why a project is
-not initialized. `doctor --json` includes detailed `env_warnings` for missing
-configured env link/copy sources.
-
-Use:
-
-```sh
-switchyard brief --json
-```
-
-For a compact overview. When run inside a Switchyard-registered worktree, the
-CLI uses that worktree's branch and parent project automatically:
-
-```json
-{
-  "project": "entropic",
-  "branch": "feature/login",
-  "configured_services": ["api", "web"],
-  "services": [
-    {
-      "service": "web",
-      "status": "running",
-      "url": "http://web.feature-login.entropic.localhost:7331",
-      "port": 41000,
-      "log_file": "/Users/me/.switchyard/logs/entropic/feature-login/web.log"
-    }
-  ],
-  "checkouts": [
-    {
-      "service": "web",
-      "status": "running",
-      "listen_host": "127.0.0.1",
-      "listen_port": 3000,
-      "target_host": "127.0.0.1",
-      "target_port": 41000
-    }
-  ],
-  "changed_files": [" M src/app.tsx"],
-  "env_warnings": [],
-  "recent_errors": []
-}
-```
-
-`switchyard brief --json` and `switchyard://project/brief` also include
-`configured_services` and `env_warnings`, so agents can discover valid service
-names and see missing env sources in the first compact state read.
-
-Use:
+### Where
 
 ```sh
 switchyard where web feature/login --json
 ```
 
-When you need one service.
+Use the returned URL and port. Report a missing or stale service before
+considering a restart.
 
-Use:
+</section>
+<section markdown>
+
+### Logs
 
 ```sh
 switchyard logs web --branch feature/login -n 120 --json
 ```
 
-When debugging.
+Each entry in `logs` contains `service`, `branch`, `log_file` and the tail
+`lines`. For a canonical port issue, use the [forwarder log](API.md#brief-json).
 
-Log JSON returns each selected service with `service`, `branch`, `log_file`, and
-an array of tail `lines`.
+</section>
+</div>
 
-Use action JSON when a shell-only agent needs to report what it changed:
+### Example brief
+
+```json
+{
+  "project": "atlas",
+  "branch": "feature/login",
+  "configured_services": ["web"],
+  "services": [
+    {
+      "service": "web",
+      "branch": "feature/login",
+      "status": "running",
+      "url": "http://web.feature-login.atlas.localhost:7331",
+      "port": 41000
+    }
+  ],
+  "env_warnings": [],
+  "recent_errors": []
+}
+```
+
+## Changes that need approval
+
+!!! warning "Confirm the branch and action"
+    Change a runtime only on request. Pick only the approved action, then
+    check the returned `messages` and the branch brief.
+
+### Start web
 
 ```sh
 switchyard up feature/login web --json
-switchyard checkout feature/login web --json
+```
+
+### Stop web on Login
+
+```sh
 switchyard down --branch feature/login web --json
 ```
 
-Action JSON returns `ok`, `action`, requested services, messages, and a JSON
-error envelope on failure.
+### Map Search to a fixed port
 
-When `down` or `uncheckout` run inside a registered worktree without an
-explicit branch, Switchyard scopes the action to that worktree's branch. From
-the project root, omitting the branch still means all matching Switchyard state.
+In the [Atlas example](ARCHITECTURE.md#canonical-checkout),
+Login already owns 41000 and Search runs on 41001. Checking out Login adds
+no mapping. Search cannot claim 41000 while Login holds it.
 
-MCP clients can also read tool annotations: discovery tools are read-only,
-`switchyard_up` is conservative because it runs configured project commands,
-and worktree/process/checkout tools are marked as mutations.
+If Login has stopped, 41000 is free and Search still runs on 41001,
+request approval to forward 41000 to Search. Once approved, run this command.
+
+```sh
+switchyard checkout feature/search web --json
+```
+
+Check the messages, then verify that `checkout.listen_port` is 41000 and
+`checkout.target_port` is 41001. A missing `checkout` means the mapping
+is unverified.
+
+```sh
+switchyard where web feature/search --json
+```
+
+With separate approval, remove only the mapping. Run the same `where`
+command again to confirm Search still runs on 41001 without `checkout`.
+
+```sh
+switchyard uncheckout --branch feature/search web --json
+```
+
+For `down` and `uncheckout`, omitting the branch at the project root targets
+all matching branches. In a registered worktree it targets that branch.
+Check [failed stops](API.md#failed-stops) before retrying.
+
+## Check a new project
+
+**Check setup.** In a new repository, preview the proposed config before
+writing files.
+
+```sh
+switchyard init --dry-run --json
+```
+
+With `switchyard.toml` in place, check for missing env sources in
+`env_warnings` and get the exact registered branch names.
+
+```sh
+switchyard doctor --json
+switchyard list --json
+```
+
+## MCP Server
+
+Follow the [MCP guide](MCP.md#codex) to connect Codex. For an existing
+connection, start with `switchyard://project/brief` or call
+`switchyard_brief` with `{}`. Check the project and branch before acting.
+A registered worktree uses the parent project config and defaults to its own branch.
+
+- Read `switchyard://project/doctor` for setup or `switchyard://agent/guide` for workflow guidance.
+- If prompts are available, use `switchyard_runtime_handoff` to start an investigation or `switchyard_branch_runtime` to plan a branch setup.
+- Reading a resource does not initialize Switchyard state. Prompts are read-only templates.
+
+**Diagnose a setup error**
+
+Run `switchyard mcp smoke --json` to test a temporary installation.
+For an existing connection, compare `home` and `state_path` from
+`switchyard mcp projects --json` with the client's `SWITCHYARD_HOME`
+in the generated `[mcp_servers.name.env]` table for that alias.
+
+Use `switchyard mcp install --dry-run --json` to inspect the launch command.
+It can fall back to the current Python interpreter. Avoid adding an
+absolute project path or `--cwd`. For manual setup, `switchyard mcp config --json`
+registers the default alias and returns the TOML. See the [tool list](API.md#mcp-tools)
+for actions that require approval.
+
+## Codex Skill
+
+The optional skill gives Codex workflow instructions. Review them first.
+
+```sh
+switchyard skill show
+```
+
+To install them under `~/.codex/skills/switchyard`, run the following.
+
+```sh
+switchyard skill install
+```
 
 ## Token-Saving Workflow
 
-Instead of repeatedly running:
-
-- `git status`
-- `lsof -i`
-- `ps`
-- `cat` on logs
-- package manager inspection
-- browser URL guessing
-
-Prefer:
-
-```sh
-switchyard brief --json
-```
-
-Then inspect only the log file or service that looks relevant.
+Read the brief once. Use `changed_files` to locate edits and `recent_errors`
+to choose a log. The brief includes up to 50 changed files and 20 recent
+errors. Check Git or the service log directly if you need more history.
 
 ## Stable Env Vars
 
@@ -230,7 +195,8 @@ SWITCHYARD_PORT
 SWITCHYARD_URL
 ```
 
-For peer services:
+For example, when both `web` and `api` are allocated or running on the branch,
+Switchyard supplies these values at launch.
 
 ```txt
 SWITCHYARD_WEB_URL
@@ -245,9 +211,23 @@ underscores in placeholders, such as `{db_main_port}`.
 
 ## MCP Tool Order
 
-1. Read `switchyard://project/brief`, or call `switchyard_brief` when resources are unavailable
-2. Use `switchyard_runtime_handoff` when prompts are available and a starter workflow helps
-3. `switchyard_where` for a specific service
-4. `switchyard_logs` only for the service that looks relevant
-5. `switchyard_create` when the user asked for a missing branch runtime
-6. `switchyard_up`, `switchyard_checkout`, `switchyard_uncheckout`, or `switchyard_down` only when the user asked for runtime changes
+1. Read `switchyard://project/brief` or call `switchyard_brief` with `{}`.
+2. For a running service, call `switchyard_where` with the exact branch and service.
+3. If you need logs, call `switchyard_logs` for the same target.
+
+Use these arguments for `switchyard_where` in the Atlas example.
+
+```json
+{"service": "web", "branch": "feature/login"}
+```
+
+For `switchyard_logs`, add a line count between 1 and 300.
+
+```json
+{"service": "web", "branch": "feature/login", "lines": 120}
+```
+
+Keep approval enabled for `switchyard_create`, `switchyard_up`,
+`switchyard_checkout`, `switchyard_uncheckout` and `switchyard_down`.
+Create a missing worktree only on request. The same [branch scope and safety
+rules](MCP.md#safety) apply to MCP stop actions.

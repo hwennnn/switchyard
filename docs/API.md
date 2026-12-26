@@ -1,67 +1,107 @@
-# API Reference
+# API *Reference*
 
-Switchyard exposes three public surfaces:
+Jump to a command, inspect its [JSON output](#json-outputs) or look up an
+[MCP tool](#mcp-tools). See [project configuration](#switchyardtoml) for
+service and port settings.
 
-1. A local CLI: `switchyard` and `sy`.
-2. Machine-readable CLI JSON for shell agents.
-3. A stdio MCP server for agent clients.
+<div class="command-index" markdown>
 
-The Python modules under `src/switchyard/` are implementation modules, not a
-stable library API. Treat the CLI, JSON outputs, MCP resources, MCP tools, and
-`switchyard.toml` as the supported integration contract.
+**Project setup** [`init`](#cli-init) [`doctor`](#cli-doctor) [`create`](#cli-create) [`list`](#cli-list)
+
+**Inspect a branch** [`status`](#cli-status) [`brief`](#cli-brief) [`where`](#cli-where) [`logs`](#cli-logs) [`open`](#cli-open)
+
+**Manage services** [`up`](#cli-up) [`down`](#cli-down) [`checkout`](#cli-checkout) [`uncheckout`](#cli-uncheckout) [`proxy stop`](#cli-proxy-stop)
+
+**Connect agents** [`mcp`](#cli-mcp) [`mcp config`](#cli-mcp-config) [`mcp install`](#cli-mcp-install) [`mcp projects`](#cli-mcp-projects) [`mcp smoke`](#cli-mcp-smoke) [`skill show`](#cli-skill-show) [`skill install`](#cli-skill-install)
+
+</div>
 
 ## CLI
 
-All commands run from a project containing `switchyard.toml`, a child directory
-of that project, or a Switchyard-registered worktree unless noted.
+Use `switchyard` or its alias `sy` from a configured checkout, a child
+directory or a registered worktree. Use `init` before configuration.
+Skill commands, `mcp projects` and launching with a registered `--project`
+also work outside a checkout.
 
-```txt
-switchyard init [--force] [--dry-run] [--json]
-switchyard doctor [--json]
-switchyard create <branch> [--base ref] [--path path] [--force-env] [--json]
-switchyard list [--json]
-switchyard up [branch] [services...] [--profile name] [--json]
-switchyard down [--branch branch] [services...] [--json]
-switchyard checkout <branch> [services...] [--json]
-switchyard uncheckout [--branch branch] [services...] [--json]
-switchyard status [--branch branch] [--json]
-switchyard logs [service] [--branch branch] [-n lines] [-f] [--json]
-switchyard open <service> [branch] [--print-only]
-switchyard where <service> [branch] [--json]
-switchyard brief [branch] [--json]
-switchyard mcp [--project name]
-switchyard mcp config [--name name] [--force] [--json]
-switchyard mcp install [--name name] [--dry-run] [--force] [--json]
-switchyard mcp projects [--json]
-switchyard mcp smoke [project] [--nested path] [--name name] [--json]
-switchyard skill show
-switchyard skill install [--target dir] [--force]
-switchyard proxy stop
-```
+### Project setup
 
-`sy` is an alias for `switchyard`.
+<div class="syntax" markdown>
 
-Branch selectors require the exact branch name from `switchyard list --json`.
+- `switchyard init`{#cli-init} `[--force]` `[--dry-run]` `[--json]`
+- `switchyard doctor`{#cli-doctor} `[--json]`
+- `switchyard create`{#cli-create} `<branch>` `[--base ref]` `[--path path]` `[--force-env]` `[--json]`
+- `switchyard list`{#cli-list} `[--json]`
+
+</div>
+
+### Inspect a branch
+
+<div class="syntax" markdown>
+
+- `switchyard status`{#cli-status} `[--branch branch]` `[--json]`
+- `switchyard brief`{#cli-brief} `[branch]` `[--json]`
+- `switchyard where`{#cli-where} `<service>` `[branch]` `[--json]`
+- `switchyard logs`{#cli-logs} `[service]` `[--branch branch]` `[-n lines]` `[-f]` `[--json]`
+- `switchyard open`{#cli-open} `<service>` `[branch]` `[--print-only]`
+
+</div>
+
+### Manage services
+
+<div class="syntax" markdown>
+
+- `switchyard up`{#cli-up} `[branch]` `[services...]` `[--profile name]` `[--json]`
+- `switchyard down`{#cli-down} `[--branch branch]` `[services...]` `[--json]`
+- `switchyard checkout`{#cli-checkout} `<branch>` `[services...]` `[--json]`
+- `switchyard uncheckout`{#cli-uncheckout} `[--branch branch]` `[services...]` `[--json]`
+- `switchyard proxy stop`{#cli-proxy-stop}
+
+</div>
+
+### Connect agents
+
+<div class="syntax" markdown>
+
+- `switchyard mcp`{#cli-mcp} `[--project name]`
+- `switchyard mcp config`{#cli-mcp-config} `[--name name]` `[--force]` `[--json]`
+- `switchyard mcp install`{#cli-mcp-install} `[--name name]` `[--dry-run]` `[--force]` `[--json]`
+- `switchyard mcp projects`{#cli-mcp-projects} `[--json]`
+- `switchyard mcp smoke`{#cli-mcp-smoke} `[project]` `[--nested path]` `[--name name]` `[--json]`
+- `switchyard skill show`{#cli-skill-show}
+- `switchyard skill install`{#cli-skill-install} `[--target dir]` `[--force]`
+
+</div>
+
+!!! note "Integration boundaries"
+    Use the public interfaces above for integrations. Python modules under
+    `src/switchyard/` can change between releases.
+
+For a registered worktree, use the exact branch from `switchyard list --json`.
 Do not substitute a URL slug or another name that normalizes to the same
 slug. Check `git worktree list` if someone has switched the branch in a
 registered directory. Resolve the mismatch before running commands there.
 
 ## JSON Outputs
 
-JSON commands return stable object envelopes so agents do not need to scrape
-human text.
+The examples use the [Atlas project](index.md#run-two-worktrees) at
+`/repo/atlas` with state in `/repo/state`. They show selected fields at
+different stages. Use paths and ports from your own results.
 
 ### `doctor --json`
+
+Check the project root, service names and missing env sources. The CLI
+returns a `project` object. MCP doctor returns the name in `project` and
+the path in `project_root`.
 
 ```json
 {
   "ok": true,
   "switchyard": "0.1.1",
-  "home": "/Users/me/.switchyard",
+  "home": "/repo/state",
   "project": {
-    "name": "demo",
-    "root": "/repo/demo",
-    "config": "/repo/demo/switchyard.toml"
+    "name": "atlas",
+    "root": "/repo/atlas",
+    "config": "/repo/atlas/switchyard.toml"
   },
   "proxy": {
     "host": "127.0.0.1",
@@ -76,14 +116,16 @@ human text.
 
 ### `list --json`
 
+Use `branch` for commands and `slug` for the hostname.
+
 ```json
 {
   "worktrees": [
     {
-      "branch": "feature/demo",
-      "slug": "feature-demo",
-      "path": "/repo/demo/.worktrees/feature-demo",
-      "updated_at": "2026-06-23T00:00:00Z"
+      "branch": "feature/login",
+      "slug": "feature-login",
+      "path": "/repo/login",
+      "updated_at": "2026-06-23T00:00:00+00:00"
     }
   ]
 }
@@ -91,17 +133,20 @@ human text.
 
 ### `status --json`
 
+Use `switchyard status --branch feature/login --json` to narrow the results.
+A running process may still be starting its HTTP listener.
+
 ```json
 {
   "services": [
     {
       "service": "web",
-      "branch": "feature/demo",
+      "branch": "feature/login",
       "status": "running",
-      "url": "http://web.feature-demo.demo.localhost:7331",
+      "url": "http://web.feature-login.atlas.localhost:7331",
       "port": 41000,
       "pid": 12345,
-      "log_file": "/Users/me/.switchyard/logs/demo/feature-demo/web.log",
+      "log_file": "/repo/state/logs/atlas-6428c131/feature-login/web.log",
       "recent_errors": []
     }
   ]
@@ -110,9 +155,10 @@ human text.
 
 ### `brief --json`
 
-Use this first when an agent needs compact project/runtime context.
+Start with `switchyard brief feature/login --json`. The example shows a
+registered branch before startup.
 
-For a managed checkout, run `switchyard brief feature/login --json`. Match
+For a managed checkout, match
 the branch and service in `checkouts` and read that entry's `log_file`.
 New forwarders write to `checkouts/<service>.log` under the branch log
 directory. For example, the `web` forwarder uses `checkouts/web.log`, while
@@ -121,9 +167,9 @@ a service named `checkout-web` uses `checkout-web.log`. The `log_file` from
 
 ```json
 {
-  "project": "demo",
-  "project_root": "/repo/demo",
-  "branch": "feature/demo",
+  "project": "atlas",
+  "project_root": "/repo/atlas",
+  "branch": "feature/login",
   "configured_services": ["web"],
   "configured_profiles": [],
   "services": [],
@@ -136,7 +182,11 @@ a service named `checkout-web` uses `checkout-web.log`. The `log_file` from
 
 ### `where --json`
 
-Returns one service record with URL, port, PID, and log path. Use `brief`
+```sh
+switchyard where web feature/login --json
+```
+
+Returns one verified service record with URL, port, PID and log path. Use `brief`
 for recent errors and `logs` for the branch log tail.
 
 When Switchyard verifies a canonical port mapping, both `where --json` and
@@ -149,14 +199,21 @@ record and confirm ownership before sending application data.
 
 ### `logs --json`
 
+```sh
+switchyard logs web --branch feature/login -n 80 --json
+```
+
+The outer `lines` is the requested count per service. Each inner `lines`
+array holds the actual tail. Omit `--json` when following with `-f`.
+
 ```json
 {
   "lines": 80,
   "logs": [
     {
       "service": "web",
-      "branch": "feature/demo",
-      "log_file": "/Users/me/.switchyard/logs/demo/feature-demo/web.log",
+      "branch": "feature/login",
+      "log_file": "/repo/state/logs/atlas-6428c131/feature-login/web.log",
       "lines": ["..."]
     }
   ]
@@ -182,25 +239,21 @@ only human stderr when they can represent the error safely:
 ```json
 {
   "ok": false,
-  "error": "could not find switchyard.toml from /repo/demo"
+  "error": "could not find switchyard.toml from /repo/atlas; run `switchyard init` there first"
 }
 ```
 
 ## MCP Server
 
-Start directly from a project or child directory:
+A client can launch `switchyard mcp` in the project to exchange
+newline-delimited JSON-RPC over stdio. To configure Codex, preview the
+change first and follow the [connection guide](MCP.md#codex).
 
 ```sh
-switchyard mcp
+switchyard mcp install --dry-run --json
 ```
 
-For Codex MCP setup, run from inside the project:
-
-```sh
-switchyard mcp install
-```
-
-Generated MCP client config uses a local project alias:
+The generated arguments use the registered alias in place of `name`.
 
 ```toml
 args = ["mcp", "--project", "name"]
@@ -245,34 +298,34 @@ CLI commands.
 | `switchyard_uncheckout` | no | yes | Stop canonical-port HTTP forwarders. |
 | `switchyard_down` | no | yes | Stop Switchyard-managed service processes. |
 
-Common tool argument:
+The optional `cwd` must be under the project root or in one of its
+registered worktrees. It defaults to the detected root or the registered
+worktree where the server started.
 
-- `cwd`: optional path under the MCP server project root, or a registered
-  worktree path. Defaults to the server launch cwd.
-
-Branch behavior:
-
-- From a registered worktree, omitted branch arguments default to that
-  worktree's branch for scoped operations.
-- From the project root, omitted branch filters include all matching
-  Switchyard-managed state.
-
-Keep MCP client approval enabled for mutation tools.
+- At the project root, `brief`, `status`, `down` and `uncheckout` without
+  a branch include all matching branches. In a registered worktree they
+  default to that worktree's branch.
+- `where`, `logs` and `up` default to the current branch. `create` and
+  `checkout` require a branch.
+- Keep MCP client approval enabled for all five mutations. See the
+  [agent examples](AGENT_INTERFACE.md#mcp-tool-order) for read-only calls.
 
 ## `switchyard.toml`
 
-Minimal config:
+For the [Fast Start](index.md#fast-start) example, serve only the demo’s
+`public` directory. The service must honor the loopback host and assigned port.
 
 ```toml
 [project]
-name = "demo"
+name = "atlas"
 
 [services.web]
-command = "npm run dev -- --port {port}"
-port = 3000
+command = "python3 -m http.server {port} --bind {host} --directory public"
+port = 41000
 ```
 
-Useful sections:
+Optional sections for a project with local env files follow. The default
+port range is 41000–49999. This example narrows it to 41000–41999.
 
 ```toml
 [env]
@@ -292,27 +345,25 @@ end = 41999
 Service command placeholders:
 
 - `{port}` and `{host}` expand to the assigned loopback bind values.
-- `{service_url}` and `{service_port}` expand peer services, such as
-  `{api_url}` or `{db_main_port}`.
+- Use the name of a running or newly allocated peer on this branch,
+  for example `{api_url}` or `{db_main_port}` for `api` or `db-main`.
 - Commands are parsed with shell-like quoting and executed without a shell.
   Put shell operators such as `&&`, pipes, or redirects in a script.
 - Profile env keys are also available as lowercase placeholders, so
   `POSTGRES_PORT = "5432"` can be referenced as `{postgres_port}`.
 
-Profiles:
+Profiles can select only services already defined in the config. For
+example, add this profile to the `web` project above.
 
 ```toml
-[profiles.isolated]
-services = ["postgres", "redis", "api", "web"]
-
 [profiles.shared]
-services = ["api", "web"]
+services = ["web"]
 [profiles.shared.env]
 POSTGRES_PORT = "5432"
 REDIS_PORT = "6379"
 ```
 
-`switchyard up <branch> --profile shared` starts that profile's services when
+`switchyard up feature/login --profile shared` starts that profile's services when
 no explicit service names are passed. Explicit service names override the
 profile service list while still applying profile env.
 
@@ -328,6 +379,11 @@ Service environment variables:
 
 - `PORT`
 - `HOST`
+- `CANONICAL_PORT` (preferred port, or assigned port if unspecified)
+- `SWITCHYARD=1`
+- `SWITCHYARD_PORT`
+- `SWITCHYARD_PROJECT_SLUG`
+- `SWITCHYARD_BRANCH_SLUG`
 - `SWITCHYARD_SERVICE`
 - `SWITCHYARD_BRANCH`
 - `SWITCHYARD_PROJECT`
@@ -339,8 +395,8 @@ Env sync rules:
 
 - `env.link` creates symlinks.
 - `env.copy` copies files.
-- Env sources must stay inside the project/worktree.
-- Existing env targets are not replaced unless `--force-env` is explicit.
+- Sources must stay inside the project and target directories inside the worktree.
+- Only pass `--force-env` with explicit approval to replace existing targets.
 
 ## Local State
 
@@ -352,10 +408,11 @@ Default state lives under `~/.switchyard`:
 ~/.switchyard/worktrees/
 ```
 
-Override it with:
+To select an existing state directory for one command, run this from the
+Atlas project root in the demo.
 
 ```sh
-SWITCHYARD_HOME=/tmp/switchyard switchyard status
+SWITCHYARD_HOME="$PWD/../state" switchyard status --json
 ```
 
 MCP setup preserves `SWITCHYARD_HOME` in generated client config when it is set
