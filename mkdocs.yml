@@ -4,23 +4,26 @@ site_url: https://hwennnn.github.io/switchyard/
 strict: true
 theme:
   name: material
+  custom_dir: docs/.overrides
   logo: assets/logo.svg
   favicon: assets/logo.svg
   features:
-    - navigation.instant
     - navigation.sections
     - navigation.top
     - search.highlight
     - toc.follow
   palette:
     - scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
       primary: teal
       accent: deep orange
     - scheme: slate
       primary: teal
       accent: deep orange
       toggle:
-        icon: material/weather-night
+        icon: material/weather-sunny
         name: Switch to light mode
   font:
     text: Inter

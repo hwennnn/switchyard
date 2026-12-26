@@ -1,0 +1,84 @@
+<svg class="tracks" viewBox="0 0 640 460" role="img" aria-label="Two trains on separate tracks carrying the web services on ports 41000 and 41001" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+      <path d="M0 5 5 0" stroke="#142925" stroke-width=".8"/>
+    </pattern>
+    <g id="wheel" fill="#162622">
+      <circle r="14"/><circle r="9" fill="#a9b6aa"/><circle r="4"/>
+    </g>
+    <g id="train" stroke="#132a27" stroke-width="2" stroke-linejoin="round">
+      <path d="M-50 -14 149 -105 205 -81 7 9Z" fill="url(#hatch)" stroke="none"/>
+      <!-- Side elevation, running gear and cab -->
+      <g transform="matrix(1 -.44 0 1 0 12)">
+        <rect x="5" y="-37" width="185" height="26" rx="5" fill="#34463f"/>
+        {% for x in [24, 55, 144, 175] %}
+        <use href="#wheel" x="{{ x }}" y="-16"/>
+        {% endfor %}
+        <path d="M16 -16h47m73 0h47" stroke="#dfdccb" stroke-width="4"/>
+        <rect y="-112" width="201" height="85" rx="6" fill="var(--paint)"/>
+        <path d="M0 -52H201v12H0" fill="#fff6df"/>
+        <path d="M0 -33H201v8H0Z" fill="#223632"/>
+        <rect x="10" y="-100" width="43" height="65" rx="3" fill="var(--shade)"/>
+        <rect x="15" y="-95" width="33" height="31" rx="3" fill="#193431"/>
+        <path d="M18 -79l13 -13h7L18 -72Z" fill="#52726a" stroke="none"/>
+        <path d="M41 -57h7"/>
+        <rect x="63" y="-93" width="82" height="33" rx="3" fill="#fff6df"/>
+        {% for x in range(154,194,6) %}
+        <path d="M{{ x }} -95v35" stroke-width="3"/>
+        {% endfor %}
+        <path d="M70 -28v13h52v-13M75 -22h42" fill="#72837b"/>
+      </g>
+      <!-- Windshield and lamps -->
+      <g transform="matrix(1 .44 0 1 -74 -21)">
+        <rect y="-112" width="74" height="86" rx="6" fill="var(--shade)"/>
+        <rect x="6" y="-102" width="62" height="33" rx="4" fill="#193431"/>
+        <path d="M9 -83l16 -16h9L9 -74Zm33 -3 13 -13h7L42 -79Z" stroke="none" fill="#52726a"/>
+        <path d="M37 -102v33M11 -73l13 -11m20 11 13 -11"/>
+        <path d="M0 -52h74v12H0Z" fill="#fff6df"/>
+        <path d="M1 -33h72v16H1z" fill="#334740"/>
+        <path d="M5 -21h64" stroke-dasharray="5 4" stroke="#ffcd70" stroke-width="7"/>
+        <rect x="26" y="-31" width="21" height="15" rx="3" fill="#182723"/>
+        <circle cx="13" cy="-53" r="7" fill="#fff4af"/>
+        <circle cx="61" cy="-53" r="7" fill="#fff4af"/>
+        <path d="M27 -58h20m-17 5h14m-11 5h8" stroke-width="3"/>
+      </g>
+      <!-- Roof, vents and exhaust -->
+      <path d="M-73 -129q0 -5 6 -8l188 -83q6 -3 14 1l62 27q7 4 2 9L6 -98q-5 2 -12 -1Z" fill="var(--roof)"/>
+      <path d="M-60 -129 129 -212M-3 -105l189 -83M-20 -157l73 33" fill="none"/>
+      <path d="M10 -158v-8l77 -34 42 19v8l-76 34Z" fill="var(--shade)"/>
+      <path d="M10 -166l43 19 76 -34M53 -147v8" fill="none"/>
+      {% for x in range(10) %}
+      <path transform="translate({{ x * 7 }} {{ x * -3.08 }})" d="M22 -166l31 14"/>
+      {% endfor %}
+      <path d="M-28 -143v-8l14 -6 19 8v8l-14 6Z" fill="#65756b"/>
+      <path d="M-28 -151l19 8 14 -6m-14 6v8" fill="none"/>
+    </g>
+    <path id="main-line" d="M44 376 585 138"/>
+    <path id="siding" d="M88 357C235 292 162 469 323 399L605 275"/>
+  </defs>
+  <g fill="none" stroke="var(--rail)">
+    {% for track in ['main-line', 'siding'] %}
+    <use href="#{{ track }}" stroke-width="64" stroke-dasharray="6 12" opacity=".45"/>
+    {% for offset in [-19,19] %}
+    <g transform="translate(0 {{ offset }})">
+      <use href="#{{ track }}" stroke-width="7"/>
+      <use href="#{{ track }}" stroke="var(--paper)" stroke-width="3"/>
+    </g>
+    {% endfor %}
+    {% endfor %}
+    <use href="#main-line" class="login" stroke="var(--accent)" stroke-width="6"/>
+    <use href="#siding" class="search" stroke="var(--orange)" stroke-width="6"/>
+  </g>
+  {% for branch, x, y, port in [('login',192,291,41000), ('search',352,367,41001)] %}
+  <g class="engine-{{ branch }}" transform="translate({{ x }} {{ y }})">
+    <use href="#train"/>
+    <text transform="matrix(1 -.44 0 1 104 -110)" text-anchor="middle" font-family="monospace" font-size="21" font-weight="bold" fill="#132a27">{{ port }}</text>
+  </g>
+  {% endfor %}
+  <g stroke="var(--rail)" stroke-width="3">
+    <path d="M85 304v-49m-12 49h24" stroke-width="5"/>
+    <rect x="72" y="210" width="26" height="57" rx="12" fill="#16332f"/>
+    <circle cx="85" cy="226" r="8" fill="var(--lamp-a)"/>
+    <circle cx="85" cy="249" r="8" fill="var(--lamp-b)"/>
+  </g>
+</svg>
