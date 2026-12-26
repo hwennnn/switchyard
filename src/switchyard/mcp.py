@@ -7,12 +7,14 @@ from typing import Any, Callable
 
 from . import __version__
 from .config import CONFIG_NAME, discover_config, load_config
-from .envsync import env_source_warnings, sync_env_files
-from .gittools import GitError, create_worktree, current_branch, status_short
+from .envsync import env_source_warnings
+from .gittools import create_project_worktree, resolve_branch_and_worktree, resolve_start_target, status_short
 from .registry import Registry
 from .runtime import (
+    StopError,
     brief_for,
     hydrate_status,
+    service_and_checkout_status,
     start_checkouts,
     start_services,
     stop_checkouts,
@@ -170,7 +172,7 @@ NULLABLE_STRING = {"type": ["string", "null"]}
 NULLABLE_INTEGER = {"type": ["integer", "null"]}
 STRING_ARRAY = string_array_schema()
 BRANCH_FILTER_DESCRIPTION = (
-    "Optional branch name or slug. Defaults to the registered worktree branch when cwd is inside one; "
+    "Optional exact branch name. Defaults to the registered worktree branch when cwd is inside one; "
     "from the project root, omit to include all branches."
 )
 STOP_BRANCH_DESCRIPTION = (
@@ -505,57 +507,24 @@ def registered_worktree_cwd(root: Path, cwd: Path) -> bool:
     return Path(str(project.get("root", ""))).resolve() == config.root.resolve()
 
 
-def load_project(cwd: Path, ensure: bool = True):
-    root = SERVER_ROOT or Path.cwd().resolve()
-    if SERVER_ROOT:
-        config_path = root / CONFIG_NAME
-        if not config_path.exists():
-            raise McpError(-32004, f"could not find {CONFIG_NAME} from {root}")
-        config = load_config(config_path)
-        registry = Registry(create=ensure)
-        if ensure:
-            registry.ensure_project(config)
-        return config, registry
-    config_path = discover_config(cwd)
-    if not config_path:
-        raise McpError(-32004, f"could not find {CONFIG_NAME} from {cwd}")
-    config = load_config(config_path)
-    registry = Registry(create=ensure)
-    if ensure:
-        registry.ensure_project(config)
-    return config, registry
+def load_project(cwd: Path):
+    config_path = SERVER_ROOT / CONFIG_NAME if SERVER_ROOT else discover_config(cwd)
+    if not config_path or not config_path.exists():
+        raise McpError(-32004, f"could not find {CONFIG_NAME} from {SERVER_ROOT or cwd}")
+    return load_config(config_path), Registry(create=False)
 
 
-def resolve_branch_and_worktree(config, registry: Registry, branch: str | None, cwd: Path):
-    if branch:
-        record = registry.get_worktree(config.root, branch)
-        if record:
-            return str(record["branch"]), Path(str(record["path"]))
-        if cwd.resolve() != config.root.resolve():
-            return branch, cwd.resolve()
-        return branch, registry.default_worktree_path(config, branch)
-    registered = registry.find_worktree_containing(cwd)
-    if registered:
-        project, record = registered
-        if Path(str(project.get("root", ""))).resolve() == config.root.resolve():
-            return str(record["branch"]), Path(str(record["path"]))
-    try:
-        current = current_branch(cwd)
-    except GitError:
-        current = "current"
-    record = registry.get_worktree(config.root, current)
-    if record:
-        return str(record["branch"]), Path(str(record["path"]))
-    return current, cwd.resolve()
+def action_registry(config, registry: Registry) -> Registry:
+    # Only initialize mutable state after resolving the exact branch.
+    writable = Registry(registry.home)
+    writable.ensure_project(config)
+    return writable
 
 
-def branch_for_action(config, registry: Registry, requested: str | None, cwd: Path) -> str | None:
-    if requested:
-        return requested
-    if cwd.resolve() == config.root.resolve():
-        return None
-    branch, _ = resolve_branch_and_worktree(config, registry, None, cwd)
-    return branch
+def action_scope(config, registry: Registry, requested: str | None, cwd: Path) -> tuple[str | None, Path]:
+    if requested is None and cwd.resolve() == config.root.resolve():
+        return None, config.root
+    return resolve_branch_and_worktree(config, registry, requested, cwd)
 
 
 def json_text(data: Any) -> str:
@@ -673,11 +642,28 @@ def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> None:
     if unexpected:
         names = ", ".join(unexpected)
         raise McpError(-32602, f"unexpected argument(s): {names}")
+    if TOOLS[tool_name]["annotations"]["readOnlyHint"]:
+        return
+    # Validate before load_project creates registry state. An explicitly
+    # invalid selector must never turn into an omitted (all) selector.
+    for key, field in schema["properties"].items():
+        if key not in arguments and key not in schema.get("required", []):
+            continue
+        if field["type"] == "string":
+            value = string_argument(arguments, key, required=True)
+            if not value or not value.strip():
+                raise McpError(-32602, f"{key} must not be blank")
+        elif key == "services":
+            services = normalize_services(arguments[key])
+            if arguments[key] is None or any(not item.strip() for item in services or []):
+                raise McpError(-32602, "services must be an array of non-empty strings")
+        elif field["type"] == "boolean":
+            bool_argument(arguments, key)
 
 
 def tool_doctor(arguments: dict[str, Any]) -> dict[str, Any]:
     cwd = cwd_from(arguments)
-    config, registry = load_project(cwd, ensure=False)
+    config, registry = load_project(cwd)
     data = {
         "switchyard": __version__,
         "home": str(registry.home),
@@ -703,6 +689,7 @@ def tool_create(arguments: dict[str, Any]) -> dict[str, Any]:
     if existing and existing.get("branch") != branch:
         raise McpError(-32602, f"branch names collide after slugging: {existing.get('branch')} and {branch}")
     if existing and Path(str(existing["path"])).exists():
+        resolve_start_target(config, registry, branch, cwd)
         data = {
             "created": False,
             "branch": existing["branch"],
@@ -712,37 +699,32 @@ def tool_create(arguments: dict[str, Any]) -> dict[str, Any]:
         }
         return tool_result(data)
     path = registry.default_worktree_path(config, branch)
-    create_worktree(config.root, path, branch, base)
-    actions = sync_env_files(config.root, path, config.env, force=force_env)
-    registry.upsert_worktree(config, branch, path)
+    actions = create_project_worktree(config, action_registry(config, registry), branch, path, base, force_env)
     data = {"created": True, "branch": branch, "worktree": str(path), "env": actions}
     return tool_result(data)
 
 
 def tool_list(arguments: dict[str, Any]) -> dict[str, Any]:
     cwd = cwd_from(arguments)
-    config, registry = load_project(cwd, ensure=False)
+    config, registry = load_project(cwd)
     return tool_result({"worktrees": registry.list_worktrees(config.root)})
 
 
 def tool_status(arguments: dict[str, Any]) -> dict[str, Any]:
     cwd = cwd_from(arguments)
-    config, registry = load_project(cwd, ensure=False)
+    config, registry = load_project(cwd)
     branch_arg = string_argument(arguments, "branch")
-    branch_filter = branch_arg
-    if not branch_filter and cwd.resolve() != config.root.resolve():
-        branch_filter, _ = resolve_branch_and_worktree(config, registry, None, cwd)
+    branch_filter, _ = action_scope(config, registry, branch_arg, cwd)
     data = hydrate_status(registry.services(config.root, branch_filter), registry)
     return tool_result({"services": data})
 
 
 def tool_brief(arguments: dict[str, Any]) -> dict[str, Any]:
     cwd = cwd_from(arguments)
-    config, registry = load_project(cwd, ensure=False)
+    config, registry = load_project(cwd)
     branch_arg = string_argument(arguments, "branch")
-    branch, worktree = resolve_branch_and_worktree(config, registry, branch_arg, cwd)
+    branch_filter, worktree = action_scope(config, registry, branch_arg, cwd)
     changed = status_short(worktree) if worktree.exists() else []
-    branch_filter = branch if branch_arg or worktree.resolve() != config.root.resolve() else None
     data = brief_for(config, registry, branch_filter, changed)
     return tool_result(data)
 
@@ -751,18 +733,30 @@ def tool_where(arguments: dict[str, Any]) -> dict[str, Any]:
     service = string_argument(arguments, "service", required=True)
     assert service is not None
     cwd = cwd_from(arguments)
-    config, registry = load_project(cwd, ensure=False)
+    config, registry = load_project(cwd)
     branch_arg = string_argument(arguments, "branch")
     branch, _ = resolve_branch_and_worktree(config, registry, branch_arg, cwd)
     record = registry.find_service(config.root, slugify(service), branch)
     if not record:
         raise McpError(-32004, f"{service} is not running for {branch}")
-    return tool_result(record)
+    # A checkout is derived from current process identities and destinations,
+    # never from cached service metadata or an HTTP readiness assumption.
+    data = dict(record)
+    data.pop("checkout", None)
+    checkout = registry.find_checkout(config.root, slugify(service), branch)
+    service_verified, checkout_verified = service_and_checkout_status(record, checkout)
+    if not service_verified:
+        raise McpError(-32004, f"{service} is not verified as running for {branch}")
+    if checkout and checkout_verified:
+        data["checkout"] = {
+            key: checkout[key] for key in ("listen_host", "listen_port", "target_host", "target_port")
+        }
+    return tool_result(data)
 
 
 def tool_logs(arguments: dict[str, Any]) -> dict[str, Any]:
     cwd = cwd_from(arguments)
-    config, registry = load_project(cwd, ensure=False)
+    config, registry = load_project(cwd)
     branch_arg = string_argument(arguments, "branch")
     branch, _ = resolve_branch_and_worktree(config, registry, branch_arg, cwd)
     lines_value = arguments.get("lines", 80)
@@ -796,9 +790,7 @@ def tool_up(arguments: dict[str, Any]) -> dict[str, Any]:
     cwd = cwd_from(arguments)
     config, registry = load_project(cwd)
     branch_arg = string_argument(arguments, "branch")
-    branch, worktree = resolve_branch_and_worktree(config, registry, branch_arg, cwd)
-    if not worktree.exists():
-        raise McpError(-32004, f"worktree does not exist: {worktree}")
+    branch, worktree, implicit = resolve_start_target(config, registry, branch_arg, cwd)
     services = normalize_services(arguments.get("services"))
     profile_name = string_argument(arguments, "profile")
     extra_env: dict[str, str] = {}
@@ -808,7 +800,7 @@ def tool_up(arguments: dict[str, Any]) -> dict[str, Any]:
             raise McpError(-32602, f"unknown profile: {profile_name}")
         services = services or list(profile.services)
         extra_env = dict(profile.env)
-    messages = start_services(config, registry, branch, worktree, services, extra_env)
+    messages = start_services(config, action_registry(config, registry), branch, worktree, services, extra_env, implicit=implicit)
     return tool_result({"branch": branch, "worktree": str(worktree), "profile": profile_name, "services": services, "messages": messages})
 
 
@@ -818,26 +810,29 @@ def tool_checkout(arguments: dict[str, Any]) -> dict[str, Any]:
     branch = string_argument(arguments, "branch", required=True)
     services = normalize_services(arguments.get("services"))
     assert branch is not None
-    messages = start_checkouts(config, registry, branch, services)
+    resolve_branch_and_worktree(config, registry, branch, cwd)
+    messages = start_checkouts(config, action_registry(config, registry), branch, services)
+    return tool_result({"branch": branch, "messages": messages})
+
+
+def _stop_action(arguments: dict[str, Any], stop: Callable[..., list[str]]) -> dict[str, Any]:
+    cwd = cwd_from(arguments)
+    config, registry = load_project(cwd)
+    branch, _ = action_scope(config, registry, string_argument(arguments, "branch"), cwd)
+    services = normalize_services(arguments.get("services"))
+    try:
+        messages = stop(config, action_registry(config, registry), branch, services)
+    except StopError as exc:
+        return tool_result({"branch": branch, "messages": exc.messages}, str(exc), is_error=True)
     return tool_result({"branch": branch, "messages": messages})
 
 
 def tool_uncheckout(arguments: dict[str, Any]) -> dict[str, Any]:
-    cwd = cwd_from(arguments)
-    config, registry = load_project(cwd)
-    branch = branch_for_action(config, registry, string_argument(arguments, "branch"), cwd)
-    services = normalize_services(arguments.get("services"))
-    messages = stop_checkouts(config, registry, branch, services)
-    return tool_result({"branch": branch, "messages": messages})
+    return _stop_action(arguments, stop_checkouts)
 
 
 def tool_down(arguments: dict[str, Any]) -> dict[str, Any]:
-    cwd = cwd_from(arguments)
-    config, registry = load_project(cwd)
-    branch = branch_for_action(config, registry, string_argument(arguments, "branch"), cwd)
-    services = normalize_services(arguments.get("services"))
-    messages = stop_services(config, registry, branch, services)
-    return tool_result({"branch": branch, "messages": messages})
+    return _stop_action(arguments, stop_services)
 
 
 TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
@@ -895,6 +890,14 @@ def optional_string_map(value: Any, label: str) -> dict[str, str]:
 def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
     method = message.get("method")
     message_id = message.get("id")
+    if message.get("jsonrpc") != "2.0" or not isinstance(method, str) or not method:
+        return error_response(None, -32600, "invalid request")
+    # Stdio dispatch is serial. A cancellation can only arrive here after
+    # its request completed. Never dispatch request methods without an ID.
+    if "id" not in message:
+        return None
+    if type(message_id) not in (str, int):
+        return error_response(None, -32600, "invalid request id")
     if method == "notifications/initialized":
         return None
     if method == "initialize":
@@ -960,6 +963,8 @@ def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(name, str) or not name:
             return error_response(message_id, -32602, "name must be a string")
         try:
+            if "arguments" in params and params["arguments"] is None:
+                raise McpError(-32602, "arguments must be an object")
             arguments = optional_object(params.get("arguments"), "arguments")
         except McpError as exc:
             return error_response(message_id, exc.code, exc.message)
@@ -969,8 +974,6 @@ def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
         try:
             validate_tool_arguments(name, arguments)
             return response(message_id, handler(arguments))
-        except McpError as exc:
-            return response(message_id, tool_result({"error": exc.message}, exc.message, is_error=True))
         except Exception as exc:
             return response(message_id, tool_result({"error": str(exc)}, str(exc), is_error=True))
     return error_response(message_id, -32601, f"method not found: {method}")
@@ -985,8 +988,9 @@ def serve_mcp(root: Path | None = None) -> int:
         try:
             message = json.loads(line)
             if not isinstance(message, dict):
-                raise ValueError("message must be an object")
-            result = handle_request(message)
+                result = error_response(None, -32600, "message must be an object")
+            else:
+                result = handle_request(message)
         except json.JSONDecodeError as exc:
             result = error_response(None, -32700, f"parse error: {exc}")
         except Exception as exc:

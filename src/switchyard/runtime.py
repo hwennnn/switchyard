@@ -1,22 +1,30 @@
 from __future__ import annotations
 
-import os
+from contextlib import contextmanager
 import http.client
+import json
+import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 from .config import ProjectConfig, ServiceConfig
 from .envsync import env_source_warnings
+from .gittools import GitError, ImplicitCheckout, verify_start_target
 from .registry import Registry
 from .utils import (
     child_pythonpath,
     command_argv,
     find_free_port,
+    group_running,
     now_iso,
     port_is_free,
-    process_command_contains,
+    process_identity,
+    process_matches,
+    track_child,
     pid_running,
     private_append_binary,
     private_write_binary,
@@ -45,8 +53,6 @@ def proxy_health_info(port: int, host: str = "127.0.0.1") -> dict[str, object] |
         if response.status != 200:
             return None
         try:
-            import json
-
             data = json.loads(body.decode())
         except Exception:
             data = {}
@@ -61,72 +67,190 @@ def proxy_health(port: int, host: str = "127.0.0.1") -> bool:
     return proxy_health_info(port, host) is not None
 
 
-def ensure_proxy(config: ProjectConfig, registry: Registry) -> str:
-    health = proxy_health_info(config.proxy.port, config.proxy.host)
-    if health is not None:
-        expected_home = str(registry.home.expanduser().resolve())
-        record = registry.get_proxy(config.proxy.port)
-        actual_home = str(health.get("registry_home") or "")
-        if not record or actual_home != expected_home:
-            raise RuntimeError(
-                f"proxy port {config.proxy.port} is occupied by a Switchyard proxy for a different or unknown "
-                "registry; stop that process or choose another [proxy].port"
-            )
-        return "proxy already running"
+class StopError(RuntimeError):
+    """Ordered outcomes of a shutdown that left at least one target unresolved."""
 
-    log_path = registry.proxy_log_path(config.proxy.port)
-    log = private_append_binary(log_path)
+    def __init__(self, messages: list[str]):
+        self.messages = list(messages)
+        super().__init__("\n".join(self.messages))
+
+
+def _managed_running(record: dict[str, object]) -> bool:
+    """Do not replace or remove a record while its group may still be active."""
+    if record.get("process_identity") and process_matches(record):
+        return True
+    pid = record.get("pid")
+    if group_running(pid):
+        # An observed, different birth time proves this PID was reused.
+        if record.get("process_identity") and pid_running(pid):
+            current = process_identity(pid)
+            if current and current != record["process_identity"]:
+                return False
+        raise RuntimeError(
+            f"cannot verify ownership of process group {pid}; registry entry retained. "
+            "Inspect the group and stop its remaining workers manually before retrying."
+        )
+    return False
+
+
+@contextmanager
+def _defer_termination():
+    # Defer ordinary termination through publication without changing the
+    # child's signal mask or replacing application-installed signal handlers.
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    pending = None
+    previous = {}
+
+    def defer(signum, frame):
+        nonlocal pending
+        pending = pending or signum
+
+    try:
+        for sig, handler in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.default_int_handler)):
+            if signal.getsignal(sig) == handler:
+                previous[sig] = signal.signal(sig, defer)
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if pending is not None:
+            signal.raise_signal(pending)
+
+
+@contextmanager
+def _launch(argv: list[str], log, env: dict[str, str], cwd: Path | None = None):
+    """Keep responsibility for the child until its registry write succeeds."""
+    with log, _defer_termination():
+        process = subprocess.Popen(
+            argv, cwd=str(cwd) if cwd else None, stdout=log, stderr=log,
+            stdin=subprocess.DEVNULL, start_new_session=True, env=env,
+        )
+        identity = ""
+        try:
+            track_child(process)
+            identity = process_identity(process.pid)
+            if not identity:
+                raise RuntimeError(f"could not establish ownership of launched process {process.pid}")
+            yield {"pid": process.pid, "process_identity": identity}
+        except BaseException as exc:
+            if identity:
+                stopped = stop_process_group(process.pid, identity=identity)
+            else:
+                # Waiter startup or identity capture failed. Popen still owns
+                # this direct child, but we have no authority over its group.
+                try:
+                    process.kill()
+                    process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired) as cleanup:
+                    raise RuntimeError(
+                        f"{exc}; could not reap child {process.pid}: {cleanup}. "
+                        "Inspect the process group before retrying."
+                    ) from exc
+                stopped = not group_running(process.pid)
+            if not stopped:
+                raise RuntimeError(
+                    f"{exc}; launch failed and process group {process.pid} may still have workers. "
+                    "Inspect group membership and stop only verified workers before retrying."
+                ) from exc
+            raise
+
+
+def ensure_proxy(config: ProjectConfig, registry: Registry) -> str:
+    with registry.exclusive_lock(f"proxy-{config.proxy.port}"), registry.exclusive_lock("ports"):
+        return _ensure_proxy_locked(config, registry)
+
+
+def _ensure_proxy_locked(config: ProjectConfig, registry: Registry) -> str:
+    port, host = config.proxy.port, config.proxy.host
+    expected_home = str(registry.home.expanduser().resolve())
+
+    def healthy() -> bool:
+        health = proxy_health_info(port, host)
+        return bool(
+            health and health.get("ok") is True and health.get("name") == "switchyard-proxy"
+            and health.get("registry_home") == expected_home
+        )
+
+    existing = registry.get_proxy(port)
+    if existing and _managed_running(existing):
+        if healthy() and process_matches(existing):
+            return "proxy already running"
+        raise RuntimeError(f"registered proxy on {host}:{port} is unhealthy; stop it before retrying")
+    if existing:
+        registry.remove_proxy(port)
+    if port in registry.reserved_ports():
+        raise RuntimeError(f"proxy port {port} is reserved by another runtime")
+    if not port_is_free(port, host):
+        raise RuntimeError(f"proxy port {port} is occupied by a Switchyard proxy or another listener")
+
+    log_path = registry.proxy_log_path(port)
+    argv = [
+        sys.executable, "-m", "switchyard", "proxy", "serve",
+        "--host", host, "--port", str(port), "--home", expected_home,
+    ]
     env = child_pythonpath(os.environ)
-    process = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "switchyard",
-            "proxy",
-            "serve",
-            "--host",
-            config.proxy.host,
-            "--port",
-            str(config.proxy.port),
-            "--home",
-            str(registry.home.expanduser().resolve()),
-        ],
-        stdout=log,
-        stderr=log,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-        env=env,
-    )
-    log.close()
-    registry.set_proxy(
-        config.proxy.port,
-        {
-            "pid": process.pid,
-            "host": config.proxy.host,
-            "port": config.proxy.port,
-            "log_file": str(log_path),
-            "started_at": now_iso(),
-        },
-    )
-    for _ in range(20):
-        if proxy_health(config.proxy.port, config.proxy.host):
-            return f"started proxy on {config.proxy.host}:{config.proxy.port}"
-        time.sleep(0.1)
-    return f"proxy start requested on {config.proxy.host}:{config.proxy.port}; check {log_path}"
+    env.pop("SWITCHYARD_FORWARD_IDENTITY", None)
+    with _launch(argv, private_append_binary(log_path), env) as child:
+        for _ in range(20):
+            if not process_matches(child):
+                break
+            if healthy():
+                if not process_matches(child):
+                    break
+                registry.set_proxy(port, {
+                    **child, "host": host, "port": port, "log_file": str(log_path), "started_at": now_iso(),
+                })
+                return f"started proxy on {host}:{port}"
+            time.sleep(0.1)
+        raise RuntimeError(f"proxy failed to bind or verify {host}:{port}; check {log_path}")
 
 
 def stop_proxy(config: ProjectConfig, registry: Registry) -> bool:
-    record = registry.get_proxy(config.proxy.port)
-    if not record:
-        return True
-    pid = int(record.get("pid", 0))
-    if pid_running(pid) and not process_command_contains(pid, "switchyard proxy serve"):
+    with registry.exclusive_lock(f"proxy-{config.proxy.port}"):
+        record = registry.get_proxy(config.proxy.port)
+        if not record:
+            return True
+        if _managed_running(record) and not stop_process_group(record["pid"], identity=record["process_identity"]):
+            return False
         registry.remove_proxy(config.proxy.port)
         return True
-    ok = stop_process_group(int(record.get("pid", 0)))
-    if ok:
-        registry.remove_proxy(config.proxy.port)
-    return ok
+
+
+def service_and_checkout_status(
+    service: dict[str, object], checkout: dict[str, object] | None = None,
+) -> tuple[bool, bool]:
+    """Verify both sides of one mapping without reusing results across reads."""
+    if not process_matches(service):
+        return False, False
+    if not checkout:
+        return True, False
+    host = service.get("backend_host", "127.0.0.1")
+    verified = (
+        checkout.get("branch") == service.get("branch")
+        and checkout.get("service") == service.get("service")
+        and checkout.get("listen_host") == host
+        and checkout.get("listen_port") == service.get("desired_port")
+        and checkout.get("target_host") == host
+        and checkout.get("target_port") == service.get("port")
+        and process_matches(checkout)
+    )
+    return True, verified
+
+
+def checkout_matches(checkout: dict[str, object], service: dict[str, object]) -> bool:
+    return service_and_checkout_status(service, checkout)[1]
+
+
+def _clear_checkout(config: ProjectConfig, registry: Registry, branch: str, service: str) -> None:
+    if registry.find_checkout(config.root, service, branch):
+        _stop_checkouts_locked(config, registry, branch, [service])
+
+
+def validate_services(selected: list[str] | None) -> None:
+    if any(not name.strip() for name in selected or ()):
+        raise ValueError("service must not be blank")
 
 
 def start_checkouts(
@@ -135,7 +259,9 @@ def start_checkouts(
     branch: str,
     selected: list[str] | None = None,
 ) -> list[str]:
-    with registry.exclusive_project_lock(config.root):
+    validate_services(selected)
+    with registry.exclusive_project_lock(config.root), registry.exclusive_lock("ports"):
+        registry.check_branch(config.root, branch)
         return _start_checkouts_locked(config, registry, branch, selected)
 
 
@@ -153,6 +279,7 @@ def _start_checkouts_locked(
         if selected_slugs and service_name not in selected_slugs:
             continue
         if record.get("status") != "running":
+            _managed_running(record)  # Refuse to treat unverifiable live groups as stopped.
             messages.append(f"{service_name} is not running for {branch}")
             continue
         desired = record.get("desired_port")
@@ -166,16 +293,24 @@ def _start_checkouts_locked(
             continue
 
         existing = registry.find_checkout(config.root, service_name, branch)
-        if existing and pid_running(int(existing.get("pid", 0))):
+        if existing and checkout_matches(existing, record):
             messages.append(f"{service_name} checkout already running on canonical port {desired_port}")
             continue
-        if not port_is_free(desired_port, str(record.get("backend_host", "127.0.0.1"))):
+        if existing:
+            _clear_checkout(config, registry, branch, service_name)
+        if desired_port in registry.reserved_ports() or not port_is_free(
+            desired_port, str(record.get("backend_host", "127.0.0.1"))
+        ):
             messages.append(f"{service_name} cannot bind canonical port {desired_port}; something else owns it")
             continue
 
-        log_path = registry.log_path(config, branch, f"checkout-{service_name}")
-        log = private_write_binary(log_path)
+        if not process_matches(record):
+            raise RuntimeError(f"cannot verify ownership of backend for {service_name}")
+        log_path = registry.checkout_log_path(config, branch, service_name)
         env = child_pythonpath(os.environ)
+        env["SWITCHYARD_FORWARD_IDENTITY"] = json.dumps({
+            "pid": record["pid"], "process_identity": record["process_identity"],
+        })
         checkout_command = [
             sys.executable,
             "-m",
@@ -191,32 +326,24 @@ def _start_checkouts_locked(
             "--target-port",
             str(actual_port),
         ]
-        process = subprocess.Popen(
-            checkout_command,
-            stdout=log,
-            stderr=log,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            env=env,
-        )
-        log.close()
-        registry.upsert_checkout(
-            config,
-            {
-                "project": config.name,
-                "branch": branch,
-                "branch_slug": slugify(branch),
-                "service": service_name,
-                "pid": process.pid,
-                "command": " ".join(checkout_command),
-                "listen_host": str(record.get("backend_host", "127.0.0.1")),
-                "listen_port": desired_port,
-                "target_host": str(record.get("backend_host", "127.0.0.1")),
-                "target_port": actual_port,
-                "log_file": str(log_path),
-                "started_at": now_iso(),
-            },
-        )
+        with _launch(checkout_command, private_write_binary(log_path), env) as child:
+            registry.upsert_checkout(
+                config,
+                {
+                    "project": config.name,
+                    "branch": record["branch"],
+                    "branch_slug": slugify(branch),
+                    "service": service_name,
+                    **child,
+                    "command": " ".join(checkout_command),
+                    "listen_host": str(record.get("backend_host", "127.0.0.1")),
+                    "listen_port": desired_port,
+                    "target_host": str(record.get("backend_host", "127.0.0.1")),
+                    "target_port": actual_port,
+                    "log_file": str(log_path),
+                    "started_at": now_iso(),
+                },
+            )
         messages.append(f"checked out {service_name}: localhost:{desired_port} -> :{actual_port}")
     if not messages:
         messages.append("no matching running services to checkout")
@@ -229,7 +356,9 @@ def stop_checkouts(
     branch: str | None = None,
     selected: list[str] | None = None,
 ) -> list[str]:
+    validate_services(selected)
     with registry.exclusive_project_lock(config.root):
+        registry.check_branch(config.root, branch)
         return _stop_checkouts_locked(config, registry, branch, selected)
 
 
@@ -239,26 +368,48 @@ def _stop_checkouts_locked(
     branch: str | None = None,
     selected: list[str] | None = None,
 ) -> list[str]:
-    messages: list[str] = []
+    return _stop_targets(config, registry, registry.checkouts(config.root, branch), selected, checkout=True)
+
+
+def _stop_one(config: ProjectConfig, registry: Registry, record: dict, *, checkout: bool) -> str:
+    service = str(record["service"])
+    branch = str(record["branch"])
+    if _managed_running(record) and not stop_process_group(record["pid"], identity=record["process_identity"]):
+        target = f"checkout for {service}" if checkout else service
+        raise RuntimeError(f"could not stop {target} pid {record['pid']}; registry entry retained")
+    if checkout:
+        registry.remove_checkout(config.root, branch, service)
+        return f"unchecked {service} from canonical port {record.get('listen_port')}"
+    registry.remove_service(config.root, branch, service)
+    return f"stopped {service}"
+
+
+def _stop_targets(
+    config: ProjectConfig, registry: Registry, records: list[dict], selected: list[str] | None, *, checkout: bool,
+) -> list[str]:
     selected_slugs = {slugify(item) for item in selected} if selected else None
-    for record in registry.checkouts(config.root, branch):
-        service_name = str(record.get("service"))
-        if selected_slugs and service_name not in selected_slugs:
+    messages = []
+    outcomes = []
+    failed = False
+    for record in records:
+        name, branch = str(record["service"]), str(record["branch"])
+        if selected_slugs and name not in selected_slugs:
             continue
-        pid = int(record.get("pid", 0))
-        if pid_running(pid) and not process_command_contains(pid, str(record.get("command", ""))):
-            registry.remove_checkout(config.root, str(record.get("branch")), service_name)
-            messages.append(f"removed stale checkout for {service_name}; pid {pid} no longer matches")
-            continue
-        ok = stop_process_group(pid)
-        if ok:
-            registry.remove_checkout(config.root, str(record.get("branch")), service_name)
-            messages.append(f"unchecked {service_name} from canonical port {record.get('listen_port')}")
-        else:
-            messages.append(f"could not stop checkout for {service_name}")
-    if not messages:
-        messages.append("no matching checkouts")
-    return messages
+        try:
+            if not checkout:
+                forwarder = registry.find_checkout(config.root, name, branch)
+                if forwarder:
+                    # Never leave a forwarding port pointing at a stopped service.
+                    _stop_one(config, registry, forwarder, checkout=True)
+            result = _stop_one(config, registry, record, checkout=checkout)
+            messages.append(result)
+        except (RuntimeError, OSError) as exc:
+            failed = True
+            result = str(exc)
+        outcomes.append(f"{branch}/{name}: {result}")
+    if failed:
+        raise StopError(outcomes)
+    return messages or ["no matching checkouts" if checkout else "no matching running services"]
 
 
 def build_service_record(
@@ -299,9 +450,12 @@ def start_services(
     worktree: Path,
     selected: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    *, implicit: ImplicitCheckout | None = None,
 ) -> list[str]:
+    validate_services(selected)
     with registry.exclusive_project_lock(config.root):
-        return _start_services_locked(config, registry, branch, worktree, selected, extra_env)
+        registry.check_branch(config.root, branch)
+        return _start_services_locked(config, registry, branch, worktree, selected, extra_env, implicit=implicit)
 
 
 def _start_services_locked(
@@ -311,25 +465,44 @@ def _start_services_locked(
     worktree: Path,
     selected: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    *, implicit: ImplicitCheckout | None = None,
 ) -> list[str]:
     selected_slugs = {slugify(item) for item in selected} if selected else set(config.services)
     unknown = sorted(selected_slugs - set(config.services))
     if unknown:
         raise ValueError(f"unknown service(s): {', '.join(unknown)}")
 
-    messages = [ensure_proxy(config, registry)]
+    proxy_message = ensure_proxy(config, registry)
+    # Different projects share the same TCP namespace. Keep the allocation
+    # snapshot locked until every launched child has a published reservation.
+    with registry.exclusive_lock("ports"):
+        return [proxy_message, *_launch_services(config, registry, branch, worktree, selected_slugs, extra_env, implicit)]
+
+
+def _launch_services(
+    config: ProjectConfig, registry: Registry, branch: str, worktree: Path,
+    selected_slugs: set[str], extra_env: dict[str, str] | None, implicit: ImplicitCheckout | None,
+) -> list[str]:
+    messages: list[str] = []
     allocated: dict[str, int] = {}
-    avoid = [int(record["port"]) for record in registry.services() if pid_running(int(record.get("pid", 0)))]
+    # Stop obsolete forwarders before reassigning a crashed backend's port.
+    for checkout in registry.checkouts(config.root, branch):
+        name = str(checkout["service"])
+        if name in selected_slugs:
+            service_record = registry.find_service(config.root, name, branch)
+            if not service_record or not checkout_matches(checkout, service_record):
+                _clear_checkout(config, registry, branch, name)
+    avoid = registry.reserved_ports()
     peer_ports: dict[str, int] = {}
 
     for service_name, service in config.services.items():
         if service_name not in selected_slugs:
             continue
         existing = registry.find_service(config.root, service_name, branch)
-        if existing and pid_running(int(existing.get("pid", 0))):
+        if existing and _managed_running(existing):
             messages.append(f"{service_name} already running at {existing.get('url')}")
             continue
-        port = find_free_port(service.port, service.host, config.ports.start, config.ports.end, avoid + list(allocated.values()))
+        port = find_free_port(service.port, service.host, config.ports.start, config.ports.end, avoid.union(allocated.values()))
         allocated[service_name] = port
 
     urls = {name: service_url(config, branch, name) for name in allocated}
@@ -337,7 +510,7 @@ def _start_services_locked(
         service_name = str(record.get("service"))
         if service_name not in config.services:
             continue
-        if not pid_running(int(record.get("pid", 0))):
+        if not process_matches(record):
             continue
         if record.get("url") and record.get("port"):
             urls.setdefault(service_name, str(record["url"]))
@@ -358,7 +531,7 @@ def _start_services_locked(
             "project_slug": config.slug,
         }
         for key, value in (extra_env or {}).items():
-            values[key.lower()] = value
+            values.setdefault(key.lower(), value)
         for other_name, other_url in urls.items():
             placeholder_names = {other_name, other_name.replace("-", "_")}
             for placeholder_name in placeholder_names:
@@ -367,10 +540,10 @@ def _start_services_locked(
                     values[f"{placeholder_name}_port"] = peer_ports[other_name]
         command = render_command(service.command, values)
         log_path = registry.log_path(config, branch, service_name)
-        log = private_write_binary(log_path)
         env = os.environ.copy()
         env.update(extra_env or {})
         env.update(service.env)
+        env.pop("SWITCHYARD_FORWARD_IDENTITY", None)
         env.update(
             {
                 "PORT": str(port),
@@ -392,18 +565,15 @@ def _start_services_locked(
             if other_name in peer_ports:
                 env[f"SWITCHYARD_{env_name}_PORT"] = str(peer_ports[other_name])
 
-        process = subprocess.Popen(
-            command_argv(command),
-            cwd=str(worktree),
-            stdout=log,
-            stderr=log,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            env=env,
-        )
-        log.close()
-        record = build_service_record(config, service, branch, worktree, port, command, log_path, process.pid)
-        registry.upsert_service(config, record)
+        # The checkout may have changed during lock acquisition, proxy startup
+        # or an earlier service launch in the same batch.
+        if implicit is None:
+            verify_start_target(config.root, worktree, branch)
+        elif worktree != config.root or ImplicitCheckout.capture(worktree) != implicit:
+            raise GitError(f"checkout changed during startup at {worktree}; retry from the intended checkout")
+        with _launch(command_argv(command), private_write_binary(log_path), env, worktree) as child:
+            record = build_service_record(config, service, branch, worktree, port, command, log_path, child["pid"])
+            registry.upsert_service(config, {**record, **child})
         messages.append(f"started {service_name} on :{port} -> {url}")
 
     return messages
@@ -415,7 +585,9 @@ def stop_services(
     branch: str | None = None,
     selected: list[str] | None = None,
 ) -> list[str]:
+    validate_services(selected)
     with registry.exclusive_project_lock(config.root):
+        registry.check_branch(config.root, branch)
         return _stop_services_locked(config, registry, branch, selected)
 
 
@@ -425,40 +597,14 @@ def _stop_services_locked(
     branch: str | None = None,
     selected: list[str] | None = None,
 ) -> list[str]:
-    messages: list[str] = []
-    selected_slugs = {slugify(item) for item in selected} if selected else None
-    records = registry.services(config.root, branch)
-    for record in records:
-        service = str(record.get("service"))
-        if selected_slugs and service not in selected_slugs:
-            continue
-        pid = int(record.get("pid", 0))
-        if pid_running(pid) and not process_command_contains(pid, str(record.get("command", ""))):
-            registry.remove_service(config.root, str(record.get("branch")), service)
-            messages.append(f"removed stale record for {service}; pid {pid} no longer matches")
-            continue
-        checkout = registry.find_checkout(config.root, service, str(record.get("branch")))
-        if checkout:
-            checkout_pid = int(checkout.get("pid", 0))
-            if (not pid_running(checkout_pid)) or process_command_contains(checkout_pid, str(checkout.get("command", ""))):
-                stop_process_group(checkout_pid)
-            registry.remove_checkout(config.root, str(record.get("branch")), service)
-        ok = stop_process_group(pid)
-        if ok:
-            registry.remove_service(config.root, str(record.get("branch")), service)
-            messages.append(f"stopped {service}")
-        else:
-            messages.append(f"could not stop {service} pid {pid}")
-    if not messages:
-        messages.append("no matching running services")
-    return messages
+    return _stop_targets(config, registry, registry.services(config.root, branch), selected, checkout=False)
 
 
 def hydrate_status(records: list[dict[str, object]], registry: Registry | None = None) -> list[dict[str, object]]:
     hydrated = []
     for record in records:
         next_record = dict(record)
-        running = pid_running(int(next_record.get("pid", 0)))
+        running = process_matches(record)
         next_record["status"] = "running" if running else "stale"
         log_file = Path(str(next_record.get("log_file", "")))
         next_record["recent_errors"] = recent_error_lines(log_file) if not registry or registry.is_log_path(log_file) else []
@@ -467,22 +613,17 @@ def hydrate_status(records: list[dict[str, object]], registry: Registry | None =
 
 
 def hydrate_checkouts(records: list[dict[str, object]], registry: Registry | None = None) -> list[dict[str, object]]:
-    hydrated = []
-    for record in records:
-        next_record = dict(record)
-        pid = int(next_record.get("pid", 0))
-        command = str(next_record.get("command", ""))
-        running = pid_running(pid) and process_command_contains(pid, command)
-        next_record["status"] = "running" if running else "stale"
-        log_file = Path(str(next_record.get("log_file", "")))
-        next_record["recent_errors"] = recent_error_lines(log_file) if not registry or registry.is_log_path(log_file) else []
-        hydrated.append(next_record)
-    return hydrated
+    return hydrate_status(records, registry)
 
 
 def brief_for(config: ProjectConfig, registry: Registry, branch: str | None, changed_files: list[str]) -> dict[str, object]:
     records = hydrate_status(registry.services(config.root, branch), registry)
     checkouts = hydrate_checkouts(registry.checkouts(config.root, branch), registry)
+    for checkout in checkouts:
+        if checkout["status"] == "running":
+            service = registry.find_service(config.root, str(checkout["service"]), str(checkout["branch"]))
+            if not service or not checkout_matches(checkout, service):
+                checkout["status"] = "stale"
     errors = []
     for record in records:
         for line in record.get("recent_errors", []):

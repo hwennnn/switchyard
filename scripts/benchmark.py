@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -82,7 +83,7 @@ link = []
 copy = []
 
 [services.web]
-command = "{sys.executable} app.py"
+command = {json.dumps(shlex.quote(sys.executable) + " app.py")}
 port = {free_port()}
 """
     )
@@ -156,6 +157,9 @@ def run_once() -> dict[str, object]:
                     ).stdout,
                 )
             )
+            initialized, doctor = (json.loads(line) for line in str(metrics[-1]["result"]).splitlines())
+            if initialized["result"]["serverInfo"]["name"] != "switchyard" or doctor["result"]["structuredContent"]["project"] != "bench":
+                raise RuntimeError("unexpected MCP initialize or doctor response")
             metrics.append(timed("create_worktree", lambda: run([sys.executable, "-m", "switchyard", "create", "feature/bench"], repo, env).stdout))
             metrics.append(timed("up_web", lambda: run([sys.executable, "-m", "switchyard", "up", "feature/bench", "web"], repo, env).stdout))
 
@@ -166,16 +170,21 @@ def run_once() -> dict[str, object]:
             host = str(service["hostname"])
             request = urllib.request.Request(f"http://127.0.0.1:{proxy_port}/", headers={"Host": host})
 
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
             def fetch() -> str:
                 for _ in range(30):
                     try:
-                        with urllib.request.urlopen(request, timeout=1) as response:
+                        with opener.open(request, timeout=1) as response:
                             return response.read().decode()
-                    except Exception:
+                    except OSError:
                         time.sleep(0.1)
                 raise RuntimeError("service did not answer through proxy")
 
-            metrics.append(timed("proxy_fetch", fetch))
+            response = timed("proxy_fetch", fetch)
+            if response["result"] != "ok web":
+                raise RuntimeError("unexpected response from benchmark web service")
+            metrics.append(response)
             brief = timed("brief_json", lambda: run([sys.executable, "-m", "switchyard", "brief", "feature/bench", "--json"], repo, env).stdout)
             brief["bytes"] = len(str(brief["result"]).encode())
             brief_payload = json.loads(str(brief["result"]))

@@ -210,6 +210,38 @@ command = "python -m http.server {port}"
         self.assertFalse(data["ok"])
         self.assertIn("switchyard.toml", data["error"])
 
+    def test_proxy_stop_retains_unverified_group_and_allows_verified_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            self.write_config(root)
+            port = load_config(root / "switchyard.toml").proxy.port
+            with (
+                patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}),
+                patch("switchyard.runtime.process_matches", side_effect=lambda row: row.get("process_identity") == "proxy-42"),
+                patch("switchyard.runtime.group_running", return_value=True),
+                patch("switchyard.runtime.stop_process_group", return_value=True) as stop,
+            ):
+                registry = Registry()
+                record = {"pid": 42, "port": port}
+                registry.set_proxy(port, record)
+                stdout, stderr = StringIO(), StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    self.assertEqual(main(["proxy", "stop"]), 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn("error: cannot verify ownership", stderr.getvalue())
+                self.assertNotIn("Traceback", stderr.getvalue())
+                self.assertEqual(registry.get_proxy(port), record)
+                stop.assert_not_called()
+
+                registry.set_proxy(port, dict(record, process_identity="proxy-42"))
+                stdout, stderr = StringIO(), StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    self.assertEqual(main(["proxy", "stop"]), 0)
+                self.assertEqual(stdout.getvalue(), "proxy stopped\n")
+                self.assertEqual(stderr.getvalue(), "")
+                stop.assert_called_once_with(record["pid"], identity="proxy-42")
+                self.assertIsNone(registry.get_proxy(port))
+
     def test_proxy_serve_rejects_non_loopback_host(self) -> None:
         stderr = StringIO()
         with redirect_stdout(StringIO()), redirect_stderr(stderr):
@@ -1005,6 +1037,144 @@ port = 8000
         self.assertIn("env warnings:", stdout.getvalue())
         self.assertIn("missing link source .env.local", stdout.getvalue())
 
+    def test_status_rejects_aliases_and_accepts_exact_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            self.write_config(root)
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}):
+                config = load_config(root / "switchyard.toml")
+                registry = Registry()
+                registry.upsert_service(config, {"branch": "feature/a", "service": "web"})
+                for alias in ("feature_a", "feature-a"):
+                    with self.subTest(alias=alias):
+                        error = self.run_json("status", "--branch", alias, code=1)
+                        self.assertFalse(error["ok"])
+                        self.assertIn("feature/a", error["error"])
+                result = self.run_json("status", "--branch", "feature/a")
+                self.assertEqual([row["branch"] for row in result["services"]], ["feature/a"])
+                self.assertEqual(self.run_json("status", "--branch", "missing")["services"], [])
+
+    def test_cli_and_mcp_scope_nested_and_root_queries_identically(self) -> None:
+        from switchyard import mcp
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            nested = root / "app"
+            nested.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "feature/a"], cwd=root, check=True)
+            self.write_config(root)
+            with (
+                patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}),
+                patch.object(mcp, "SERVER_ROOT", root),
+                patch.object(mcp, "SERVER_CWD", nested),
+                patch("switchyard.runtime.process_matches", return_value=True),
+            ):
+                config = load_config(root / "switchyard.toml")
+                registry = Registry()
+                branches = {"feature/a", "feature/b"}
+                for pid, branch in enumerate(sorted(branches), 201):
+                    registry.upsert_service(config, {
+                        "branch": branch, "service": "web", "pid": pid, "process_identity": f"service-{pid}",
+                    })
+                cases = [
+                    (nested, None, {"feature/a"}),
+                    (root, None, branches),
+                    (nested, "feature/b", {"feature/b"}),
+                    (root, "feature/a", {"feature/a"}),
+                ]
+                for cwd, branch, expected in cases:
+                    for action, tool in (("brief", mcp.tool_brief), ("status", mcp.tool_status)):
+                        with self.subTest(cwd=cwd.name, branch=branch, action=action), chdir(cwd):
+                            # MCP launches from nested, but callers can request the root explicitly.
+                            args = {} if cwd == nested else {"cwd": str(root)}
+                            selectors = []
+                            if branch:
+                                args["branch"] = branch
+                                selectors = [branch] if action == "brief" else ["--branch", branch]
+                            cli_data = self.run_json(action, *selectors)
+                            mcp_data = tool(args)["structuredContent"]
+                            for data in (cli_data, mcp_data):
+                                self.assertEqual({row["branch"] for row in data["services"]}, expected)
+                                self.assertTrue(all(row["status"] == "running" for row in data["services"]))
+                                if action == "brief":
+                                    self.assertEqual(data["branch"], branch or ("feature/a" if cwd == nested else None))
+
+                # The root has no implicit branch filter, even if HEAD collides with a registered slug.
+                subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/feature-a"], cwd=root, check=True)
+                with chdir(root):
+                    for action, tool in (("brief", mcp.tool_brief), ("status", mcp.tool_status)):
+                        data = self.run_json(action)
+                        self.assertEqual({row["branch"] for row in data["services"]}, branches)
+                        self.assertEqual(data["services"], tool({"cwd": str(root)})["structuredContent"]["services"])
+
+    def test_generic_stop_error_remains_machine_readable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            self.write_config(Path.cwd())
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(Path.cwd() / "state")}):
+                for action, function in (("down", "stop_services"), ("uncheckout", "stop_checkouts")):
+                    with patch(f"switchyard.cli.{function}", side_effect=RuntimeError("lock unavailable")):
+                        self.assertEqual(self.run_json(action, code=1), {"ok": False, "error": "lock unavailable"})
+
+    def test_mixed_stop_failures_retain_only_retry_targets(self) -> None:
+        for command, blocked in (("down", False), ("uncheckout", False), ("down", True)):
+            with self.subTest(command=command, blocked=blocked), tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+                root = Path.cwd()
+                self.write_config(root)
+                with (
+                    patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}),
+                    patch("switchyard.runtime.process_matches", return_value=True),
+                    patch("switchyard.runtime.stop_process_group") as stop,
+                ):
+                    config = load_config(root / "switchyard.toml")
+                    registry = Registry()
+                    checkout = command == "uncheckout"
+                    put = registry.upsert_checkout if checkout else registry.upsert_service
+                    rows = registry.checkouts if checkout else registry.services
+                    for name, pid in (("api", 101), ("web", 102)):
+                        row = {"branch": "alpha", "service": name, "pid": pid, "process_identity": f"owner-{pid}"}
+                        row["listen_port" if checkout else "port"] = 8000 + pid
+                        put(config, row)
+                    if blocked:
+                        registry.upsert_checkout(
+                            config, {"branch": "alpha", "service": "api", "pid": 103,
+                                     "listen_port": 8000, "process_identity": "owner-103"},
+                        )
+
+                    def attempt(pid, *, identity):
+                        self.assertEqual(identity, f"owner-{pid}")
+                        return pid == 102
+
+                    stop.side_effect = attempt
+                    failure = self.run_json(command, "--branch", "alpha", code=1)
+                    self.assertFalse(failure["ok"])
+                    failed, succeeded = failure["messages"]
+                    self.assertIn("alpha/api:", failed)
+                    self.assertIn("; registry entry retained", failed)
+                    self.assertIn("alpha/web:", succeeded)
+                    self.assertEqual(failure["error"], "\n".join(failure["messages"]))
+                    self.assertEqual([row["service"] for row in rows(root)], ["api"])
+                    if blocked:
+                        self.assertIsNotNone(registry.find_checkout(root, "api", "alpha"))
+                        self.assertNotIn(101, [call.args[0] for call in stop.call_args_list])
+                    # An unsuccessful retry still reports failure and leaves the target in place.
+                    stdout, stderr = StringIO(), StringIO()
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        self.assertEqual(main([command, "--branch", "alpha"]), 1)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn("api", stderr.getvalue())
+                    self.assertNotIn("Traceback", stderr.getvalue())
+                    self.assertEqual([row["service"] for row in rows(root)], ["api"])
+                    stop.reset_mock()
+                    stop.side_effect = None
+                    stop.return_value = True
+                    retry = self.run_json(command, "--branch", "alpha")
+                    self.assertTrue(retry["ok"])
+                    self.assertEqual([call.args[0] for call in stop.call_args_list], [103, 101] if blocked else [101])
+                    for call in stop.call_args_list:
+                        self.assertEqual(call.kwargs, {"identity": f"owner-{call.args[0]}"})
+                    self.assertEqual(rows(root), [])
+                    self.assertEqual(registry.checkouts(root), [])
+
     def test_status_uses_registered_worktree_context(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -1333,6 +1503,382 @@ port = 8000
 
             self.assertEqual(code, 1)
             self.assertEqual((existing / "SKILL.md").read_text(), "user copy")
+
+    def run_json(self, *args: str, code: int = 0) -> dict:
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            result = main([*args, "--json"])
+        self.assertEqual(result, code, stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+        return json.loads(stdout.getvalue())
+
+    def test_init_preserves_ignore_and_previews_unsafe_destinations(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            state = root / ".switchyard"
+            state.write_text("edited")
+            self.assertTrue(self.run_json("init", "--dry-run")["would_fail"])
+            self.assertIn("local state directory", self.run_json("init", code=1)["error"])
+            config = root / "switchyard.toml"
+            self.assertFalse(config.exists())
+            state.unlink()
+            self.run_json("init")
+            ignore = state / ".gitignore"
+            ignore.write_text("custom")
+            self.run_json("init", "--force")
+            config.unlink()
+            config.symlink_to(ignore)
+            self.assertIn("regular config", self.run_json("init", "--force", code=1)["error"])
+            self.assertEqual(ignore.read_text(), "custom")
+
+    def test_nested_up_uses_root_or_requested_worktree_and_preserves_profile_env(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self.write_config(root)
+            nested = root / "app"
+            nested.mkdir()
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}), chdir(nested):
+                with patch("switchyard.cli.start_services", return_value=[]) as start:
+                    error = self.run_json("up", "missing", code=1)
+                    self.assertIn("switchyard create missing", error["error"])
+                    start.assert_not_called()
+                    self.run_json("up", "--profile", "shared")
+                    self.assertEqual(start.call_args.args[3], root)
+                    worktree = root / "worktree"
+                    worktree.mkdir()
+                    config = load_config(root / "switchyard.toml")
+                    fallback = Registry().default_worktree_path(config, "plain")
+                    fallback.mkdir(parents=True)
+                    self.assertEqual(self.run_json("up", "plain")["worktree"], str(fallback))
+                    Registry().upsert_worktree(config, "feature/demo", worktree)
+                    self.run_json("up", "feature/demo", "api", "--profile", "shared")
+                    self.assertEqual(start.call_args.args[3:], (worktree, ["api"], {"POSTGRES_PORT": "5432"}))
+                    child = worktree / "app"
+                    child.mkdir()
+                    with chdir(child):
+                        start.reset_mock()
+                        self.assertIn("switchyard create missing", self.run_json("up", "missing", code=1)["error"])
+                        start.assert_not_called()
+                        self.run_json("up")
+                        self.assertEqual(start.call_args.args[2:4], ("feature/demo", worktree))
+                        self.write_config(worktree)
+                        config.path.unlink()
+                        self.assertIn("parent project", self.run_json("doctor", code=1)["error"])
+
+    def test_create_refuses_occupied_paths_without_modifying_them(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                self.run_json("init")
+                folder = root / "occupied"
+                folder.mkdir()
+                note = folder / "notes"
+                note.write_text("edited")
+                for path in (note, folder):
+                    error = self.run_json("create", "demo", "--path", str(path), code=1)
+                    self.assertIn("empty directory", error["error"])
+                    self.assertEqual(note.read_text(), "edited")
+
+    def test_create_preflights_sources_and_branch_collisions_before_git(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                self.run_json("init")
+                (root / ".env").symlink_to(root.parent / "missing")
+                with patch("switchyard.gittools.create_worktree") as create:
+                    self.assertIn("source escapes", self.run_json("doctor", code=1)["error"])
+                    self.assertIn("source escapes", self.run_json("create", "feature/demo", code=1)["error"])
+                    create.assert_not_called()
+                    (root / ".env").unlink()
+                    (root / ".env").write_text("local")
+                    tree = root / "worktree"
+                    self.run_json("create", "feature/demo", "--path", str(tree))
+                    self.assertEqual((tree / ".env").read_text(), "local")
+                    self.assertIn("collide", self.run_json("create", "feature-demo", code=1)["error"])
+                    create.assert_called_once()
+
+    def test_implicit_launch_tracks_containing_checkout(self):
+        from switchyard import mcp
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            repo = base / "repo"
+            app = repo / "app"
+            app.mkdir(parents=True)
+            self.write_config(app)
+            self.write_config(repo)
+            self.enterContext(patch.dict(os.environ, {"SWITCHYARD_HOME": str(base / "state")}))
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.com", *args],
+                    cwd=repo, capture_output=True, text=True, check=True,
+                ).stdout.strip()
+
+            def reached(argv, log, env, cwd):
+                log.close()
+                raise RuntimeError("reached service spawn")
+
+            def check(root, change=None, *, registered=False):
+                for interface in ("cli", "mcp"):
+                    with self.subTest(root=root.name, interface=interface, change=change), chdir(root):
+                        if change:
+                            git("-C", str(root), "switch", *change[0])
+
+                        def wait(config, registry):
+                            if change:
+                                git("-C", str(root), "switch", *change[1])
+                            return "ok"
+
+                        with (
+                            patch("switchyard.runtime.ensure_proxy", side_effect=wait) as proxy,
+                            patch("switchyard.runtime._launch", side_effect=reached) as launch,
+                        ):
+                            if interface == "cli":
+                                error = self.run_json("up", code=1)["error"]
+                            else:
+                                with self.assertRaises(RuntimeError) as raised:
+                                    mcp.tool_up({})
+                                error = str(raised.exception)
+                            proxy.assert_called_once()
+                            if change:
+                                launch.assert_not_called()
+                                self.assertIn("not on branch" if registered else "changed", error)
+                            else:
+                                self.assertEqual(error, "reached service spawn")
+                                self.assertEqual(launch.call_args.args[3], root)
+
+            check(app)  # No Git metadata.
+            git("init", "-b", "main")
+            git("commit", "--allow-empty", "-m", "one")
+            first = git("rev-parse", "HEAD")
+            git("branch", "other")
+            git("commit", "--allow-empty", "-m", "two")
+            second = git("rev-parse", "HEAD")
+            check(app)
+            check(app, (["main"], ["other"]))
+            git("switch", "--detach", first)
+            check(repo)
+            check(app)
+            check(repo, (["--detach", first], ["--detach", second]))
+            check(repo, (["--detach", first], ["other"]))
+
+            tree = base / "registered"
+            git("worktree", "add", "-b", "registered", str(tree))
+            self.write_config(tree)
+            Registry().upsert_worktree(load_config(repo / "switchyard.toml"), "registered", tree)
+            with patch.object(mcp, "SERVER_ROOT", repo), patch.object(mcp, "SERVER_CWD", tree):
+                check(tree)
+                check(tree, (["registered"], ["--detach", first]), registered=True)
+
+    def test_git_starts_verify_checkout_root_repository_and_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd() / "repo"
+            root.mkdir()
+            with chdir(root), patch.dict(os.environ, {"SWITCHYARD_HOME": str(root.parent / "state")}):
+                subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+                self.write_config(root)
+                config = load_config(root / "switchyard.toml")
+                registry = Registry()
+                nested = root / "app"
+                nested.mkdir()
+                foreign = registry.default_worktree_path(config, "foreign")
+                foreign.mkdir(parents=True)
+                subprocess.run(["git", "init", "-q", "-b", "foreign"], cwd=foreign, check=True)
+                plain = registry.default_worktree_path(config, "plain")
+                plain.mkdir()
+                valid = registry.default_worktree_path(config, "alpha")
+                subprocess.run(
+                    ["git", "worktree", "add", "--orphan", "-b", "alpha", str(valid)], capture_output=True, check=True,
+                )
+                with patch("switchyard.cli.start_services", return_value=[]) as start, chdir(nested):
+                    for branch in ("missing", "foreign", "plain"):
+                        with self.subTest(branch=branch):
+                            self.assertIn("worktree", self.run_json("up", branch, code=1)["error"])
+                    registry.upsert_worktree(config, "main", nested)
+                    self.assertIn("not a worktree", self.run_json("up", "main", code=1)["error"])
+                    start.assert_not_called()
+                    self.assertEqual(self.run_json("up", "alpha")["worktree"], str(valid))
+                    (plain / ".git").write_bytes((valid / ".git").read_bytes())
+                    registry.upsert_worktree(config, "alpha", plain)
+                    self.assertIn("Git does not list", self.run_json("up", "alpha", code=1)["error"])
+                    start.assert_called_once()
+                    registry.upsert_worktree(config, "alpha", valid)
+                    self.assertEqual(self.run_json("up", "alpha")["branch"], "alpha")
+                    subprocess.run(["git", "switch", "--orphan", "beta"], cwd=valid, check=True, capture_output=True)
+                    start.reset_mock()
+                    self.assertIn("not on branch alpha", self.run_json("up", "alpha", code=1)["error"])
+                    with chdir(valid):
+                        self.assertIn("not on branch alpha", self.run_json("up", code=1)["error"])
+                    start.assert_not_called()
+
+    def test_collision_never_dispatches_or_creates_a_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            self.write_config(root)
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                config = load_config(root / "switchyard.toml")
+                tree = root / "tree"
+                tree.mkdir()
+                Registry().upsert_worktree(config, "feature/a", tree)
+                for alias in ("feature_a", "feature-a"):
+                    for command, target, args in (
+                        ("up", "cli.start_services", [alias]),
+                        ("create", "gittools.create_worktree", [alias]),
+                        ("down", "cli.stop_services", ["--branch", alias]),
+                        ("checkout", "cli.start_checkouts", [alias]),
+                        ("uncheckout", "cli.stop_checkouts", ["--branch", alias]),
+                    ):
+                        with self.subTest(command=command, alias=alias), patch(f"switchyard.{target}") as dispatch:
+                            self.assertIn("feature/a", self.run_json(command, *args, code=1)["error"])
+                            dispatch.assert_not_called()
+                with patch("switchyard.cli.stop_services", return_value=[]) as stop:
+                    self.run_json("down", "--branch", "feature/a")
+                    self.assertEqual(stop.call_args.args[2], "feature/a")
+
+    def test_real_create_retries_after_preflight_and_registers_on_sync_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd() / "repo"
+            root.mkdir()
+            with chdir(root), patch.dict(os.environ, {"SWITCHYARD_HOME": str(root.parent / "state")}):
+                subprocess.run(["git", "init", "-q", "-b", "main"], check=True)
+                self.run_json("init")
+                config = load_config(root / "switchyard.toml")
+                registry = Registry()
+                path = registry.default_worktree_path(config, "alpha")
+                source = root / ".env"
+                source.symlink_to(root.parent / "outside")
+                self.assertIn("source escapes", self.run_json("create", "alpha", code=1)["error"])
+                self.assertFalse(path.exists())
+                source.unlink()
+                source.write_text("fixture")
+                self.assertEqual(self.run_json("create", "alpha")["worktree"], str(path))
+                self.assertEqual((path / ".env").read_text(), "fixture")
+                with patch("switchyard.gittools.sync_env_files", side_effect=OSError("copy unavailable")):
+                    failure = self.run_json("create", "beta", code=1)
+                created = Path(registry.get_worktree(root, "beta")["path"])
+                self.assertTrue((created / ".git").is_file())
+                self.assertIn(str(created), failure["error"])
+                self.assertIn("env sync failed", failure["error"])
+                self.assertEqual(len(self.run_json("list")["worktrees"]), 2)
+
+    def test_blank_service_does_not_dispatch(self):
+        with patch("switchyard.cli.load_project_config", side_effect=AssertionError("dispatched")) as load:
+            for command in ("up", "down", "checkout", "uncheckout", "where", "open", "logs"):
+                for blank in ("", "  "):
+                    with self.subTest(command=command, blank=blank), redirect_stderr(StringIO()) as stderr:
+                        args = [command, "one"] if command in ("up", "checkout") else [command]
+                        self.assertEqual(main([*args, blank]), 2)
+                        self.assertIn("service must not be blank", stderr.getvalue())
+            load.assert_not_called()
+
+    def test_blank_targets_never_broaden_scope_but_omission_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                self.run_json("init")
+                for action, function in (("down", "stop_services"), ("uncheckout", "stop_checkouts")):
+                    with patch(f"switchyard.cli.{function}", return_value=[]) as stop:
+                        for blank in ("", "  "):
+                            data = self.run_json(action, "--branch", blank, code=2)
+                            self.assertIn("branch must not be blank", data["error"])
+                        stop.assert_not_called()
+                        self.assertEqual(self.run_json(action)["scope"], "all")
+                        self.assertIsNone(stop.call_args.args[2])
+                with patch("switchyard.cli.serve_mcp") as serve:
+                    with redirect_stderr(StringIO()):
+                        self.assertEqual(main(["mcp", "--project", ""]), 2)
+                    serve.assert_not_called()
+                    self.assertIn("project must not be blank", self.run_json("mcp", "--project", " ", "config", code=2)["error"])
+                with patch("switchyard.cli.start_services") as start:
+                    self.run_json("up", "", code=2)
+                    self.run_json("up", "--profile", " ", code=2)
+                    self.assertIn("omit --profile", self.run_json("up", "--profile", "shared", code=1)["error"])
+                    start.assert_not_called()
+
+    def test_where_and_open_verify_owner_each_time_and_retain_legacy_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            self.write_config(root)
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                config = load_config(root / "switchyard.toml")
+                registry = Registry()
+                row = dict(branch="alpha", service="web", pid=42, command="demo", port=41000,
+                           url="http://web.alpha.demo.localhost:7331", log_file="web.log")
+                with (
+                    patch("switchyard.utils.pid_running", return_value=True),
+                    patch("switchyard.utils.process_identity", return_value="current") as identity,
+                    patch("switchyard.cli.webbrowser.open") as browser,
+                    redirect_stderr(StringIO()),
+                    redirect_stdout(StringIO()),
+                ):
+                    self.assertEqual(main(["open", "web", "alpha"]), 1)
+                    for fields in ({}, {"process_identity": "previous"}):
+                        record = {**row, **fields}
+                        registry.upsert_service(config, record)
+                        self.assertIn("cannot verify", self.run_json("where", "web", "alpha", code=1)["error"])
+                        self.assertEqual(main(["open", "web", "alpha"]), 1)
+                        self.assertEqual(registry.find_service(root, "web", "alpha"), record)
+                    browser.assert_not_called()
+                    verified = dict(row, process_identity="current")
+                    registry.upsert_service(config, verified)
+                    self.assertEqual(self.run_json("where", "web", "alpha"), verified)
+                    self.assertEqual(main(["open", "web", "alpha"]), 0)
+                    browser.assert_called_once_with(row["url"])
+                    identity.return_value = "reused"
+                    self.assertEqual(main(["open", "web", "alpha"]), 1)
+                    browser.assert_called_once()
+
+    def test_where_exposes_only_verified_checkout_addresses(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            self.write_config(root)
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                registry = Registry()
+                config = load_config(root / "switchyard.toml")
+                keys = {"branch": "feature/demo", "service": "web"}
+                service = dict(
+                    keys, pid=10, process_identity="service-10", port=41000, desired_port=8000, backend_host="127.0.0.1",
+                    url="http://web.demo.localhost:7331", log_file="web.log",
+                )
+                mapping = dict(listen_host="127.0.0.1", listen_port=8000, target_host="127.0.0.1", target_port=41000)
+                checkout = dict(keys, pid=20, process_identity="checkout-20", **mapping)
+                registry.upsert_service(config, dict(service, checkout={"stale": True}))
+                args = ("where", "web", "feature/demo")
+                with patch("switchyard.runtime.process_matches", return_value=True):
+                    self.assertEqual(self.run_json(*args), service)
+                cases = [(10, {}), (20, {}), (0, {"target_port": 41001}), (0, {"target_host": "localhost"}), (0, {})]
+                for invalid_pid, changes in cases:
+                    with self.subTest(invalid_pid=invalid_pid, changes=changes):
+                        registry.upsert_checkout(config, {**checkout, **changes})
+                        with patch("switchyard.runtime.process_matches", side_effect=lambda row: row["pid"] != invalid_pid) as matches:
+                            result = self.run_json(*args, code=1 if invalid_pid == 10 else 0)
+                        self.assertLessEqual(matches.call_count, 2)
+                        if invalid_pid == 10:
+                            self.assertIn("cannot verify", result["error"])
+                            matches.assert_called_once()
+                        else:
+                            expected = service if invalid_pid or changes else dict(service, checkout=mapping)
+                            self.assertEqual(result, expected)
+                stdout = StringIO()
+                with patch("switchyard.runtime.process_matches", return_value=True), redirect_stdout(stdout):
+                    self.assertEqual(main(list(args)), 0)
+                self.assertIn("checkout: 127.0.0.1:8000 -> 127.0.0.1:41000", stdout.getvalue())
+
+    def test_log_parse_and_read_failures_are_json(self) -> None:
+        self.assertIn("--lines", self.run_json("logs", "-n", "bad", code=2)["error"])
+        with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
+            root = Path.cwd()
+            self.write_config(root)
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                registry = Registry()
+                config = load_config(root / "switchyard.toml")
+                path = registry.log_path(config, "feature/demo", "web")
+                registry.upsert_service(config, {
+                    "branch": "feature/demo", "service": "web", "log_file": str(path),
+                })
+                path.mkdir()
+                self.assertFalse(self.run_json("logs", "web", "--branch", "feature/demo", code=1)["ok"])
 
 
 if __name__ == "__main__":

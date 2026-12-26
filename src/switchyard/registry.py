@@ -6,9 +6,10 @@ import json
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .config import ProjectConfig
-from .utils import ensure_dir, now_iso, slugify, switchyard_home
+from .utils import ensure_dir, group_running, now_iso, process_matches, slugify, switchyard_home
 
 
 STATE_VERSION = 1
@@ -45,11 +46,13 @@ class Registry:
     def write(self, data: dict[str, Any]) -> None:
         ensure_dir(self.path.parent, 0o700)
         fd, temp_name = tempfile.mkstemp(prefix="state.", suffix=".json", dir=self.path.parent)
-        with open(fd, "w") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-        Path(temp_name).replace(self.path)
-        self.path.chmod(0o600)
+        try:
+            with open(fd, "w") as handle:
+                json.dump(data, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            Path(temp_name).replace(self.path)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
 
     def project_key(self, root: Path) -> str:
         return str(root.resolve())
@@ -161,6 +164,10 @@ class Registry:
         ensure_dir(path.parent, 0o700)
         return path
 
+    def checkout_log_path(self, config: ProjectConfig, branch: str, service: str) -> Path:
+        path = self.log_path(config, branch, service)
+        return ensure_dir(path.parent / "checkouts", 0o700) / path.name
+
     def proxy_log_path(self, port: int) -> Path:
         path = self.home / "logs" / "proxy" / f"{port}.log"
         ensure_dir(path.parent, 0o700)
@@ -174,6 +181,19 @@ class Registry:
             return False
         return resolved == logs or resolved.is_relative_to(logs)
 
+    @staticmethod
+    def _check_branch(project: dict[str, Any], branch: str) -> None:
+        slug = slugify(branch)
+        for kind in ("worktrees", "services", "checkouts"):
+            for record in project.get(kind, {}).values():
+                existing = record.get("branch")
+                if existing and existing != branch and slugify(existing) == slug:
+                    raise ValueError(f"branch names collide after slugging: {existing} and {branch}")
+
+    def check_branch(self, root: Path, branch: str | None) -> None:
+        if branch is not None:
+            self._check_branch(self.get_project(root) or {}, branch)
+
     def upsert_worktree(self, config: ProjectConfig, branch: str, path: Path) -> None:
         with self.exclusive_state_lock():
             data = self.read()
@@ -181,9 +201,7 @@ class Registry:
             project = data["projects"].setdefault(key, {"worktrees": {}, "services": {}, "checkouts": {}})
             worktrees = project.setdefault("worktrees", {})
             branch_slug = slugify(branch)
-            existing = worktrees.get(branch_slug)
-            if existing and existing.get("branch") != branch:
-                raise ValueError(f"branch names collide after slugging: {existing.get('branch')} and {branch}")
+            self._check_branch(project, branch)
             worktrees[branch_slug] = {
                 "branch": branch,
                 "slug": branch_slug,
@@ -196,12 +214,13 @@ class Registry:
     def get_project(self, root: Path) -> dict[str, Any] | None:
         return self.read()["projects"].get(self.project_key(root))
 
-    def get_worktree(self, root: Path, branch_or_slug: str) -> dict[str, Any] | None:
+    def get_worktree(self, root: Path, branch: str) -> dict[str, Any] | None:
         project = self.get_project(root)
         if not project:
             return None
+        self._check_branch(project, branch)
         worktrees = project.get("worktrees", {})
-        return worktrees.get(slugify(branch_or_slug))
+        return worktrees.get(slugify(branch))
 
     def list_worktrees(self, root: Path) -> list[dict[str, Any]]:
         project = self.get_project(root)
@@ -227,6 +246,7 @@ class Registry:
             key = self.project_key(config.root)
             project = data["projects"].setdefault(key, {"worktrees": {}, "services": {}, "checkouts": {}})
             project.update({"name": config.name, "slug": config.slug, "root": str(config.root), "config": str(config.path)})
+            self._check_branch(project, record["branch"])
             project.setdefault("services", {})[self.service_key(record["branch"], record["service"])] = record
             self.write(data)
 
@@ -235,6 +255,7 @@ class Registry:
             data = self.read()
             project = data["projects"].get(self.project_key(root))
             if project:
+                self._check_branch(project, branch)
                 project.get("services", {}).pop(self.service_key(branch, service), None)
             self.write(data)
 
@@ -247,24 +268,66 @@ class Registry:
             if not project:
                 continue
             for record in project.get("services", {}).values():
-                if branch and slugify(record.get("branch", "")) != slugify(branch):
+                if branch is not None and record.get("branch") != branch:
                     continue
                 records.append(record)
         return records
+
+    def reserved_ports(self) -> set[int]:
+        """Include children that have been launched but have not bound yet."""
+        data = self.read()
+        # An unverifiable group may still own a listener. Keep its reservation
+        # even though it is ineligible for routing or signalling.
+        ports = {int(port) for port, record in data["proxies"].items() if group_running(record.get("pid"))}
+        for project in data["projects"].values():
+            for kind, field in (("services", "port"), ("checkouts", "listen_port")):
+                for record in project.get(kind, {}).values():
+                    if group_running(record.get("pid")):
+                        ports.add(int(record[field]))
+                        # A surviving forwarder must never expose a new owner
+                        # of its old backend port after a crash.
+                        if kind == "checkouts" and record.get("target_port"):
+                            ports.add(int(record["target_port"]))
+        return ports
 
     def find_service(self, root: Path, service: str, branch: str) -> dict[str, Any] | None:
         key = self.service_key(branch, service)
         project = self.get_project(root)
         if not project:
             return None
+        self._check_branch(project, branch)
         return project.get("services", {}).get(key)
 
-    def find_route(self, host: str) -> dict[str, Any] | None:
-        hostname = host.split(":", 1)[0].lower()
+    def find_route(self, host: str, listener_port: int | None = None) -> dict[str, Any] | None:
+        # The Host header's optional port is client input. Only the actual
+        # listening socket can select between proxies sharing this registry.
+        hostname = host.split(":", 1)[0].lower().rstrip(".")
+        if not hostname:
+            return None
+        match = None
         for record in self.services():
-            if str(record.get("hostname", "")).lower() == hostname:
-                return record
-        return None
+            if str(record.get("hostname", "")).lower().rstrip(".") != hostname:
+                continue
+            backend_port = record.get("port")
+            if type(backend_port) is not int or not 1 <= backend_port <= 65535:
+                continue
+            try:
+                url = urlsplit(str(record.get("url", "")))
+                if url.scheme not in ("http", "https") or url.username is not None:
+                    continue
+                if not url.hostname or url.hostname.rstrip(".") != hostname or url.netloc.endswith(":"):
+                    continue
+                port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
+            except ValueError:
+                continue
+            if not port or (listener_port is not None and port != listener_port):
+                continue
+            if not process_matches(record):
+                continue
+            if match is not None:
+                return None
+            match = record
+        return match
 
     def upsert_checkout(self, config: ProjectConfig, record: dict[str, Any]) -> None:
         with self.exclusive_state_lock():
@@ -272,6 +335,7 @@ class Registry:
             key = self.project_key(config.root)
             project = data["projects"].setdefault(key, {"worktrees": {}, "services": {}, "checkouts": {}})
             project.update({"name": config.name, "slug": config.slug, "root": str(config.root), "config": str(config.path)})
+            self._check_branch(project, record["branch"])
             project.setdefault("checkouts", {})[self.service_key(record["branch"], record["service"])] = record
             self.write(data)
 
@@ -280,14 +344,15 @@ class Registry:
         if not project:
             return []
         records = list(project.get("checkouts", {}).values())
-        if branch:
-            return [record for record in records if slugify(str(record.get("branch", ""))) == slugify(branch)]
+        if branch is not None:
+            return [record for record in records if record.get("branch") == branch]
         return records
 
     def find_checkout(self, root: Path, service: str, branch: str) -> dict[str, Any] | None:
         project = self.get_project(root)
         if not project:
             return None
+        self._check_branch(project, branch)
         return project.get("checkouts", {}).get(self.service_key(branch, service))
 
     def remove_checkout(self, root: Path, branch: str, service: str) -> None:
@@ -295,6 +360,7 @@ class Registry:
             data = self.read()
             project = data["projects"].get(self.project_key(root))
             if project:
+                self._check_branch(project, branch)
                 project.get("checkouts", {}).pop(self.service_key(branch, service), None)
             self.write(data)
 

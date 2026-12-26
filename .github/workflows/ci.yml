@@ -2,7 +2,14 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+
+# Never group two main commits together, including pending runs.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -10,6 +17,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -17,19 +25,24 @@ jobs:
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions checkout v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # actions setup-python v5
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Compile
-        run: python -m compileall src
-
-      - name: Unit tests
-        run: PYTHONPATH=src python -m unittest discover -s tests
-
-      - name: End-to-end smoke test
-        run: python scripts/e2e_smoke.py
-
+      # Keep all matrix check names on drafts and docs-only changes. The
+      # first parent of the PR merge commit is the exact tested base.
       - name: Release readiness
-        run: python scripts/release_check.py --skip-package
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && {
+            [[ "$DRAFT" == true ]] ||
+            git diff --quiet HEAD^1 HEAD -- . ':(exclude)docs/**' ':(exclude)mkdocs.yml' ':(exclude).github/workflows/docs.yml' ':(exclude,glob)*.md'
+          }; then
+            python -c 'from scripts.release_check import check_project_files; check_project_files()'
+          else
+            python scripts/release_check.py --skip-package
+          fi

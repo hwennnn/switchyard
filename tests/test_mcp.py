@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from switchyard.config import load_config
 from switchyard.mcp import handle_request, set_server_root
@@ -18,6 +19,160 @@ def git(repo: Path, *args: str) -> None:
 
 
 class McpTests(unittest.TestCase):
+    def test_stdio_recovers_and_only_replies_to_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "switchyard.toml").write_text('[services.web]\ncommand="dev"\n')
+            home = root / "state"
+            env = dict(os.environ, HOME=temp, SWITCHYARD_HOME=str(home),
+                       PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+            messages = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}},
+                {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "switchyard_list"}},
+                [],
+                {"jsonrpc": "2.0", "id": "ok", "method": "ping"},
+            ]
+            process = subprocess.run(
+                [sys.executable, "-m", "switchyard", "mcp"], cwd=root, env=env,
+                input="{\n" + "".join(json.dumps(item) + "\n" for item in messages),
+                capture_output=True, text=True, check=True, timeout=10,
+            )
+            replies = [json.loads(line) for line in process.stdout.splitlines()]
+            self.assertEqual([reply["id"] for reply in replies], [None, 1, None, "ok"])
+            self.assertEqual(replies[0]["error"]["code"], -32700)
+            self.assertEqual(replies[1]["result"]["protocolVersion"], "2025-06-18")
+            self.assertEqual(replies[2]["error"]["code"], -32600)
+            self.assertEqual(replies[3]["result"], {})
+            self.assertFalse(home.exists())
+
+    def test_invalid_requests_and_notifications_never_dispatch_actions(self) -> None:
+        params = {"name": "switchyard_down"}
+        with patch("switchyard.mcp.load_project") as load:
+            message = {"jsonrpc": "2.0", "method": "tools/call", "params": params}
+            self.assertIsNone(handle_request(message))
+            for invalid in ({"id": None}, {"id": True}, {"id": []}, {"id": 1, "jsonrpc": "1.0"}):
+                self.assertEqual(handle_request({**message, **invalid})["error"]["code"], -32600)
+            params["arguments"] = None
+            self.assertEqual(handle_request({**message, "id": 2})["error"]["code"], -32602)
+            load.assert_not_called()
+
+    def test_invalid_action_selectors_do_not_expand_scope_or_write_state(self) -> None:
+        with patch("switchyard.mcp.load_project") as load:
+            for name in ("switchyard_down", "switchyard_uncheckout", "switchyard_up"):
+                for args in ({"branch": ""}, {"branch": None}, {"services": None},
+                             {"services": [" "]}, {"cwd": None}, {"branch": 3}):
+                    with self.subTest(name=name, args=args):
+                        reply = handle_request({
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": name, "arguments": args},
+                        })
+                        self.assertTrue(reply["result"]["isError"])
+            load.assert_not_called()
+
+    def test_missing_branch_never_borrows_another_registered_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            alpha = root / "alpha"
+            alpha.mkdir()
+            path = root / "switchyard.toml"
+            path.write_text('[services.web]\ncommand="dev"\n')
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}):
+                Registry().upsert_worktree(load_config(path), "alpha", alpha)
+                set_server_root(root)
+                try:
+                    with patch("switchyard.mcp.start_services", return_value=[]) as start:
+                        reply = handle_request({
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": "switchyard_up", "arguments": {
+                                "cwd": str(alpha), "branch": "beta",
+                            }},
+                        })
+                        self.assertTrue(reply["result"]["isError"])
+                        start.assert_not_called()
+                finally:
+                    set_server_root(None)
+
+    def test_actions_reject_missing_switched_and_colliding_branches(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            git(root, "init", "-b", "main")
+            nested = root / "nested"
+            nested.mkdir()
+            path = root / "switchyard.toml"
+            path.write_text('[services.web]\ncommand="dev"\n')
+            self.enterContext(patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}))
+            set_server_root(root)
+            self.addCleanup(set_server_root, None)
+            config = load_config(path)
+            registry = Registry()
+            tree = registry.default_worktree_path(config, "feature/a")
+            git(root, "worktree", "add", "-b", "feature/a", str(tree))
+            registry.upsert_worktree(config, "feature/a", tree)
+            start = self.enterContext(patch("switchyard.mcp.start_services", return_value=[]))
+            stop = self.enterContext(patch("switchyard.mcp.stop_services", return_value=[]))
+
+            def action(name, branch):
+                return handle_request({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "switchyard_" + name, "arguments": {
+                        "cwd": str(nested), "branch": branch, **({"service": "web"} if name == "where" else {}),
+                    }},
+                })["result"]
+
+            self.assertFalse(action("up", "feature/a")["isError"])
+            self.assertEqual(start.call_args.args[3], tree)
+            start.reset_mock()
+            self.assertTrue(action("up", "missing")["isError"])
+            unrelated = registry.default_worktree_path(config, "unrelated")
+            unrelated.mkdir()
+            git(unrelated, "init", "-b", "unrelated")
+            self.assertTrue(action("up", "unrelated")["isError"])
+            before = registry.path.read_bytes()
+            for branch in ("feature_a", "feature-a"):
+                for name in ("create", "up", "down", "checkout", "uncheckout", "status", "brief", "logs", "where"):
+                    with self.subTest(name=name, branch=branch):
+                        failure = action(name, branch)
+                        self.assertTrue(failure["isError"])
+                        self.assertIn("collide", failure["content"][0]["text"])
+                        self.assertEqual(registry.path.read_bytes(), before)
+            git(tree, "symbolic-ref", "HEAD", "refs/heads/other")
+            for name in ("create", "up"):
+                self.assertTrue(action(name, "feature/a")["isError"])
+            start.assert_not_called()
+            stop.assert_not_called()
+
+    def test_create_preflight_allows_retry_after_source_is_corrected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp).resolve()
+            root = workspace / "project"
+            root.mkdir()
+            git(root, "init", "-b", "main")
+            path = root / "switchyard.toml"
+            path.write_text('[env]\ncopy=["settings"]\n[services.web]\ncommand="dev"\n')
+            source = root / "settings"
+            source.symlink_to(workspace / "outside")
+            self.enterContext(patch.dict(os.environ, {"SWITCHYARD_HOME": str(workspace / "home")}))
+            set_server_root(root)
+            self.addCleanup(set_server_root, None)
+            request = {
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "switchyard_create", "arguments": {"branch": "retry"}},
+            }
+            target = Registry().default_worktree_path(load_config(path), "retry")
+            failure = handle_request(request)["result"]
+            self.assertTrue(failure["isError"])
+            self.assertIn("env source escapes", failure["content"][0]["text"])
+            self.assertFalse(target.exists())
+            source.unlink()
+            source.write_text("fixture")
+            result = handle_request(request)["result"]
+            self.assertFalse(result["isError"], result)
+            self.assertTrue(result["structuredContent"]["created"])
+            self.assertEqual((target / "settings").read_text(), "fixture")
+            self.assertFalse(handle_request(request)["result"]["structuredContent"]["created"])
+
     def test_initialize_returns_tools_capability(self) -> None:
         response = handle_request(
             {
@@ -452,6 +607,115 @@ port = 8000
         self.assertFalse(result["isError"])
         self.assertEqual(result["structuredContent"], {"services": []})
 
+    def test_nested_brief_and_status_share_exact_branch_scope(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            nested = root / "src"
+            nested.mkdir()
+            git(root, "init", "-b", "feature/a")
+            path = root / "switchyard.toml"
+            path.write_text('[services.web]\ncommand="dev"\n')
+            config = load_config(path)
+            self.enterContext(patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}))
+            self.enterContext(patch("switchyard.runtime.process_matches", return_value=True))
+            registry = Registry()
+            for branch in ("feature/a", "other"):
+                registry.upsert_service(config, {"service": "web", "branch": branch, "pid": 123})
+            set_server_root(root)
+            self.addCleanup(set_server_root, None)
+
+            for tool in ("switchyard_status", "switchyard_brief"):
+                for arguments, expected in (
+                    ({}, {"feature/a", "other"}),
+                    ({"cwd": str(nested)}, {"feature/a"}),
+                    ({"cwd": str(nested), "branch": "other"}, {"other"}),
+                    ({"branch": "feature_a"}, None),
+                ):
+                    with self.subTest(tool=tool, arguments=arguments):
+                        result = handle_request({
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": tool, "arguments": arguments},
+                        })["result"]
+                        if expected is None:
+                            self.assertTrue(result["isError"])
+                            self.assertIn("collide", result["content"][0]["text"])
+                            continue
+                        self.assertFalse(result["isError"])
+                        rows = result["structuredContent"]["services"]
+                        self.assertEqual({row["branch"] for row in rows}, expected)
+                        self.assertTrue(all(row["status"] == "running" for row in rows))
+
+    def test_stop_tools_report_mixed_results_and_retain_failed_targets(self):
+        for tool, blocked in (("switchyard_down", False), ("switchyard_uncheckout", False), ("switchyard_down", True)):
+            with self.subTest(tool=tool, blocked=blocked), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                path = root / "switchyard.toml"
+                path.write_text('[services.web]\ncommand="dev"\n[services.api]\ncommand="dev"\n')
+                config = load_config(path)
+                with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}):
+                    registry = Registry()
+                    set_server_root(root)
+                    self.addCleanup(set_server_root, None)
+                    is_down = tool == "switchyard_down"
+                    save = registry.upsert_service if is_down else registry.upsert_checkout
+                    list_records = registry.services if is_down else registry.checkouts
+                    for service, pid in (("api", 101), ("web", 102)):
+                        save(config, {"branch": "alpha", "service": service, "pid": pid,
+                                      "process_identity": f"fixture-{pid}", "listen_port": 8000})
+                    if blocked:
+                        registry.upsert_checkout(config, {
+                            "branch": "alpha", "service": "api", "pid": 103,
+                            "process_identity": "fixture-103", "listen_port": 8001,
+                        })
+                    request = {
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": tool, "arguments": {"branch": "alpha"}},
+                    }
+                    with patch("switchyard.runtime.process_matches", return_value=True), patch(
+                        "switchyard.runtime.stop_process_group", side_effect=lambda pid, **kwargs: pid == 102
+                    ) as stop:
+                        result = handle_request(request)["result"]
+                        expected_pids = [103 if blocked else 101, 102]
+                        self.assertEqual(stop.call_args_list, [
+                            call(pid, identity=f"fixture-{pid}") for pid in expected_pids
+                        ])
+                        self.assertEqual([row["service"] for row in list_records(root)], ["api"])
+                        self.assertTrue(result["isError"], result)
+                        messages = result["structuredContent"]["messages"]
+                        self.assertEqual(len(messages), 2)
+                        self.assertIn("alpha/api: could not stop", messages[0])
+                        self.assertIn("registry entry retained", messages[0])
+                        self.assertIn("alpha/web: stopped" if is_down else "alpha/web: unchecked", messages[1])
+                        if blocked:
+                            self.assertIsNotNone(registry.find_checkout(root, "api", "alpha"))
+                        for message in messages:
+                            self.assertIn(message, result["content"][0]["text"])
+                        stop.reset_mock()
+                        stop.side_effect = None
+                        stop.return_value = True
+                        retry = handle_request(request)["result"]
+                        self.assertFalse(retry["isError"])
+                        self.assertEqual(stop.call_args_list, [
+                            call(pid, identity=f"fixture-{pid}") for pid in ([103, 101] if blocked else [101])
+                        ])
+                        self.assertEqual(list_records(root), [])
+                        self.assertEqual(registry.checkouts(root), [])
+
+    def test_stop_runtime_error_keeps_the_standard_tool_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "switchyard.toml").write_text('[services.web]\ncommand="dev"\n')
+            self.enterContext(patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "state")}))
+            set_server_root(root)
+            self.addCleanup(set_server_root, None)
+            with patch("switchyard.mcp.stop_services", side_effect=RuntimeError("registry unavailable")):
+                result = handle_request({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "switchyard_down"},
+                })["result"]
+            self.assertTrue(result["isError"])
+            self.assertEqual(result["structuredContent"], {"error": "registry unavailable"})
+
     def test_status_tool_scopes_to_registered_worktree_cwd(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             workspace = Path(temp)
@@ -577,6 +841,63 @@ port = 8000
             self.assertEqual(list_response["result"]["structuredContent"]["worktrees"][0]["branch"], "feature/demo")
             self.assertTrue(collision_response["result"]["isError"])
             self.assertIn("branch names collide", collision_response["result"]["content"][0]["text"])
+
+    def test_where_only_exposes_a_verified_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "switchyard.toml"
+            path.write_text('[services.web]\ncommand="dev"\n')
+            config = load_config(path)
+            with patch.dict(os.environ, {"SWITCHYARD_HOME": str(root / "home")}):
+                registry = Registry()
+                set_server_root(root)
+                self.addCleanup(set_server_root, None)
+                common = {"branch": "alpha", "service": "web"}
+                service = {
+                    **common, "backend_host": "127.0.0.1", "port": 41001,
+                    "desired_port": 8000, "pid": 1, "process_identity": "service",
+                    "url": "http://web.alpha.demo.localhost:7331",
+                }
+                mapping = {
+                    "listen_host": "127.0.0.1", "listen_port": 8000,
+                    "target_host": "127.0.0.1", "target_port": 41001,
+                }
+                checkout = {**common, **mapping, "pid": 2, "process_identity": "forwarder"}
+                cases = [
+                    ({"checkout": {"listen_port": 9999}}, None, False),
+                    ({}, {}, True),
+                    ({"process_identity": "stale"}, {}, False),
+                    ({"process_identity": "", "command": "dev"}, {}, False),
+                    ({}, {"process_identity": "stale"}, False),
+                    ({}, {"target_host": "localhost"}, False),
+                    ({}, {"target_port": 41002}, False),
+                    ({}, {"listen_port": 8001}, False),
+                ]
+                for service_change, checkout_change, valid in cases:
+                    with self.subTest(service=service_change, checkout=checkout_change):
+                        record = {**service, **service_change}
+                        registry.upsert_service(config, record)
+                        if checkout_change is not None:
+                            registry.upsert_checkout(config, {**checkout, **checkout_change})
+                        with patch("switchyard.runtime.process_matches",
+                                   side_effect=lambda row: row["process_identity"] in ("service", "forwarder")) as matches:
+                            reply = handle_request({
+                                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "switchyard_where", "arguments": common},
+                            })
+                        self.assertEqual(registry.find_service(root, "web", "alpha"), record)
+                        self.assertEqual(matches.call_args_list[0].args[0], record)
+                        self.assertEqual(sum(c.args[0] == record for c in matches.call_args_list), 1)
+                        if record["process_identity"] != "service":
+                            self.assertTrue(reply["result"]["isError"])
+                            self.assertNotIn("url", reply["result"]["structuredContent"])
+                            continue
+                        expected = dict(record)
+                        expected.pop("checkout", None)
+                        if valid:
+                            expected["checkout"] = mapping
+                        self.assertEqual(reply["result"]["structuredContent"], expected)
+                        self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), expected)
 
     def test_checkout_tool_maps_and_unmaps_canonical_port(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

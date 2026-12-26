@@ -116,7 +116,7 @@ port = 3000
                 load_config(config_path)
 
     def test_rejects_env_paths_that_escape_project(self) -> None:
-        bad_paths = ["../secret", "/tmp/secret", ".", "..", " nested"]
+        bad_paths = ["../secret", "/tmp/secret", ".", "..", " nested", "./", ".git", "sub/.git/config"]
         for bad_path in bad_paths:
             with self.subTest(bad_path=bad_path), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -236,6 +236,42 @@ services = ["api"]
 
             with self.assertRaisesRegex(ValueError, "unknown service"):
                 load_config(config_path)
+
+    def test_invalid_config_identifies_the_field(self) -> None:
+        cases = [
+            ("ports = false", "[ports]"),
+            ("proxy = []", "[proxy]"),
+            ("env = 2", "[env]"),
+            ("ports.start = 50000", "[ports].start"),
+            ("ports.end = 65536", "[ports].end"),
+            ("proxy.port = true", "[proxy].port"),
+            ("services.web.port = 0", "[services.web].port"),
+            ("services.web.port = 1.5", "[services.web].port"),
+            ('services.web.port = "abc"', "[services.web].port"),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "switchyard.toml"
+            for field, message in cases:
+                with self.subTest(field=field):
+                    path.write_text(f'{field}\nservices.web.command = "demo"')
+                    with self.assertRaises(ValueError) as exc:
+                        load_config(path)
+                    self.assertIn(message, str(exc.exception))
+            for command in ('"  "', '["demo"]', 'true'):
+                path.write_text(f"services.web.command = {command}")
+                with self.assertRaisesRegex(ValueError, "command is required"):
+                    load_config(path)
+
+    def test_default_server_binds_configured_host_and_numeric_strings_still_load(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "switchyard.toml"
+            path.write_text(default_config_text(root).replace("port = 8000", 'port = "8000"'))
+            web = load_config(path).services["web"]
+            self.assertEqual(web.command, "python3 -m http.server {port} --bind {host}")
+            (root / "manage.py").touch()
+            self.assertEqual(detect_default_service(root), ("python3 manage.py runserver 127.0.0.1:{port}", 8000))
+            self.assertEqual(web.port, 8000)
 
 
 if __name__ == "__main__":

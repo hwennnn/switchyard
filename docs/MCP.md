@@ -159,6 +159,17 @@ Every tool advertises an MCP `outputSchema` and returns JSON
 returns `{ "services": [...] }` and `switchyard_logs` returns `{ "logs": [...] }`,
 so agents can read tool results without scraping text.
 
+If any target fails to stop, `switchyard_down` and `switchyard_uncheckout`
+return `isError: true` even when other targets stopped successfully. Review
+the separate target outcomes in `structuredContent.messages`. Refresh `switchyard_brief`
+for the affected branch. Successful targets stay stopped. Failed or
+unverified targets retain their records. Confirm ownership before retrying.
+
+If env sync fails after registration, locate the worktree with
+`switchyard_list`. A repeated `switchyard_create` can return
+`created: false` for that existing checkout without syncing anything.
+Check and repair configured links and copies manually before startup.
+
 ## Safety
 
 - The MCP server is local stdio, not a network listener.
@@ -173,6 +184,8 @@ so agents can read tool results without scraping text.
 - When called from a registered worktree `cwd`, `switchyard_uncheckout` and
   `switchyard_down` default to that worktree's branch. From the project root,
   an omitted branch still means all matching Switchyard-managed runtime state.
+- A running tool cannot yet be interrupted mid-call. If a client stops waiting,
+  inspect the project brief and worktree list before retrying a mutation.
 - Keep client approval enabled for write/action tools.
 - Run setup from the checkout you are configuring; `--cwd` remains a hidden
   compatibility escape hatch for older automation, not the normal setup path.

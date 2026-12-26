@@ -11,6 +11,8 @@ Give each AI agent worktree its own local HTTP runtime: ports, URLs, logs, and a
 
 Switchyard lets you run multiple AI coding agents against one repo without port fights, mystery processes, or lost terminal state. Each task gets an isolated git worktree plus its own services, branch-scoped URLs, logs, and runtime summary.
 
+[Install](#install) · [Run two branches](#quick-start) · [Connect an agent](#mcp-setup) · [Configure services](#config)
+
 ## Why
 
 Git worktrees isolate code, but they do not isolate your local runtime. If two
@@ -36,10 +38,9 @@ api.feature-login.entropic.localhost:7331 -> 127.0.0.1:41001
 Agents can ask for the current state directly:
 
 ```sh
-switchyard brief --json
+switchyard brief feature/login --json
 switchyard where web feature/login --json
 switchyard logs web --branch feature/login --json
-switchyard mcp
 ```
 
 Example output:
@@ -89,6 +90,8 @@ switchyard mcp smoke --json
 ```
 
 ## Install
+
+Use Python 3.11 or newer and Git. The examples use a POSIX shell.
 
 Recommended for CLI use: install with `pipx`. It gives Switchyard its own
 small environment and puts the `switchyard` command on your shell path.
@@ -164,32 +167,72 @@ PYTHONPATH=src python3 -m switchyard --help
 
 ## Quick Start
 
-Inside a git repository:
+For a first run, use a disposable Git repository with a committed `index.html`,
+no secrets and no package manifest. Start at the repository root. New
+worktrees start from committed files. Uncommitted edits and installed
+dependencies such as `node_modules` stay in the original checkout.
+
+If you don't have `switchyard.toml`, preview the defaults, then write them
+after checking the commands and env links.
 
 ```sh
 switchyard init --dry-run
 switchyard init
-switchyard create feature/login
-switchyard up feature/login
-switchyard up feature/login --profile shared
-switchyard open web feature/login
 ```
 
-Typical `up` output:
+Review `[services.web]` before starting anything. For the demo, keep the
+generated Python server if it binds to `{host}` on `{port}`. It serves the
+worktree directory, so use only synthetic demo files. Older versions may
+generate a command without a bind address. In that case, replace just the
+web section before continuing.
 
-```txt
-started proxy on 127.0.0.1:7331
-started web on :41000 -> http://web.feature-login.entropic.localhost:7331
+```toml
+[services.web]
+command = "python3 -m http.server {port} --bind {host}"
+port = 8000
 ```
 
-View state:
+Check `services` and `env_warnings`. Missing `.env` and `.env.local` links are
+expected in this demo. For a real app, review any missing files before setup.
+The commands below assume a service named `web` and two new branch names.
+Use exact Git branch names in every selector. Even if `feature/login` and
+`feature_login` produce the same URL slug, they are distinct branches. Pick
+names with different slugs for concurrent worktrees.
 
 ```sh
 switchyard doctor --json
-switchyard status
-switchyard brief
-switchyard logs web --branch feature/login --json
+switchyard create feature/login
+switchyard create feature/search
+switchyard list --json
 ```
+
+Set up any app dependencies in **each** listed worktree. From the original
+checkout, start both copies and compare the results.
+
+```sh
+switchyard up feature/login web
+switchyard up feature/search web
+switchyard where web feature/login --json
+switchyard where web feature/search --json
+switchyard brief feature/login --json
+switchyard logs web --branch feature/search --json
+```
+
+Each `where` result should have a different `url`, `port`, `pid`, and `log_file`.
+Open each URL and check the response. If `*.localhost` does not resolve, try
+`http://127.0.0.1:<port>/` with the service port from `where`. If the app
+exits, inspect its branch logs and check its executable and bind arguments.
+
+Stop one branch and verify the other is still running. Then stop the second.
+
+```sh
+switchyard down --branch feature/login web
+switchyard status --branch feature/search --json
+switchyard down --branch feature/search web
+```
+
+`down` leaves the Git worktrees in place. The proxy can serve other projects
+on the same port. Run `switchyard proxy stop` only when nobody still needs it.
 
 `brief --json` and `switchyard://project/brief` include
 `configured_services`, so agents can discover valid service names before
@@ -197,12 +240,15 @@ starting or querying runtime state. They also include `env_warnings` for
 missing configured env link/copy sources, so agents can catch setup gaps before
 creating a worktree.
 
+### Optional profiles
+
 Use profiles when a project has more than one local runtime shape, such as
-isolated backing services vs shared local infra:
+isolated backing services or shared local infrastructure. To try this with
+just `web`, add the following section to `switchyard.toml` before startup.
 
 ```toml
 [profiles.shared]
-services = ["api", "web"]
+services = ["web"]
 [profiles.shared.env]
 POSTGRES_PORT = "5432"
 REDIS_PORT = "6379"
@@ -214,16 +260,16 @@ Then start that mode explicitly:
 switchyard up feature/login --profile shared
 ```
 
-Stop it:
+Stop the service with `switchyard down --branch feature/login web`.
 
-```sh
-switchyard down --branch feature/login
-switchyard proxy stop
-```
+Profile values cannot override runtime placeholders such as `{host}`,
+`{port}`, `{branch}` and `{url}`. The app still receives its assigned `HOST`
+and `PORT`.
 
 ## MCP Setup
 
-Switchyard ships a stdio MCP server for AI agents:
+The following command starts a stdio server and waits for an MCP client.
+Skip it for normal CLI use or Codex installation.
 
 ```sh
 switchyard mcp
@@ -434,7 +480,7 @@ switchyard checkout feature/login web
 Example:
 
 ```txt
-localhost:3000 -> web.feature-login.entropic.localhost:7331 -> 127.0.0.1:41000
+127.0.0.1:3000 -> 127.0.0.1:41000
 ```
 
 Undo:
@@ -445,20 +491,50 @@ switchyard uncheckout --branch feature/login web
 
 Today, checkout is HTTP-focused. Raw TCP services such as Postgres and Redis are not yet managed by the built-in forwarder.
 
+## Recover a stopped or unverified runtime
+
+- **Partial stop.** If any target fails, `down` and `uncheckout` exit
+  nonzero and the corresponding MCP tools return `isError: true`.
+  Successful targets stay stopped. Check `switchyard brief feature/login --json` for
+  remaining services and mappings. Resolve ownership or shutdown problems
+  before retrying only the affected branch and service.
+- **Backend lost.** Stop sending requests to the old URL and canonical port.
+  A different process may now own that port, even if the original process
+  is still alive. Inspect `switchyard brief feature/login --json`
+  and `switchyard where web feature/login --json`. If you own the mapping,
+  remove it with `switchyard uncheckout --branch feature/login web`.
+  Once the original service has stopped, start it again and verify its
+  response before recreating the mapping.
+- **Unverified ownership.** Old records without `process_identity` are
+  unverified. Switchyard retains them while the process group exists. Compare
+  the original launch session, worktree, start time and listening process.
+  On macOS, use `lsof -nP -iTCP:41000 -sTCP:LISTEN` with the actual port.
+  Check the listener’s working directory with `lsof -a -p <pid> -d cwd` and
+  its start time and group with `ps -p <pid> -o lstart,pgid,comm`.
+  A PID or command line alone cannot establish ownership. Stop a confirmed
+  service through its original session or supervisor, then check that its
+  workers and listeners have exited before retrying a branch-specific stop.
+  If ownership remains uncertain, leave the process and registry alone.
+- **Env sync failed after creation.** Keep the registered worktree. Match
+  its path in `git worktree list` and `switchyard list --json`. Repeating
+  `create` does not repair it. Before starting services, manually check each
+  configured link and copy, preserve local edits and restore missing entries
+  using the [env recovery steps](https://github.com/hwennnn/switchyard/blob/main/SECURITY.md#local-secrets).
+
 ## Commands
 
 ```txt
-switchyard init [--dry-run] [--json]
+switchyard init [--force] [--dry-run] [--json]
 switchyard doctor [--json]
-switchyard create <branch> [--json]
+switchyard create <branch> [--base ref] [--path path] [--force-env] [--json]
 switchyard list [--json]
-switchyard up [branch] [services...] [--json]
+switchyard up [branch] [services...] [--profile name] [--json]
 switchyard down [--branch branch] [services...] [--json]
 switchyard checkout <branch> [services...] [--json]
 switchyard uncheckout [--branch branch] [services...] [--json]
-switchyard status [--json]
-switchyard logs [service] [--branch branch] [--json]
-switchyard open <service> [branch]
+switchyard status [--branch branch] [--json]
+switchyard logs [service] [--branch branch] [-n lines] [-f] [--json]
+switchyard open <service> [branch] [--print-only]
 switchyard where <service> [branch] [--json]
 switchyard brief [branch] [--json]
 switchyard mcp [--project name]
@@ -472,6 +548,11 @@ switchyard proxy stop
 ```
 
 ## State And Logs
+
+For the service log, use `switchyard logs web --branch feature/login`.
+For the checkout forwarder, run `switchyard brief feature/login --json`
+and read `log_file` on the `web` entry in `checkouts`. New forwarder logs
+live under `checkouts/<service>.log` in the branch log directory.
 
 By default, Switchyard writes machine state to:
 
@@ -523,7 +604,7 @@ python3 scripts/release_check.py
 
 - Binds to `127.0.0.1` by default.
 - Rejects proxy and service hosts outside loopback addresses.
-- Stops only recorded service PIDs whose command still matches the registry.
+- Use branch-specific stops and verify that the original listener exited.
 - Scopes stop actions to the current registered worktree branch when run inside one.
 - Does not replace existing env targets by default; `--force-env` is explicit.
 - Rejects env paths outside the project/worktree.
