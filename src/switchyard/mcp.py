@@ -8,7 +8,7 @@ from typing import Any, Callable
 from . import __version__
 from .config import CONFIG_NAME, discover_config, load_config
 from .envsync import env_source_warnings
-from .gittools import create_project_worktree, resolve_branch_and_worktree, status_short
+from .gittools import create_project_worktree, resolve_branch_and_worktree, resolve_start_target, status_short
 from .registry import Registry
 from .runtime import (
     StopError,
@@ -689,7 +689,7 @@ def tool_create(arguments: dict[str, Any]) -> dict[str, Any]:
     if existing and existing.get("branch") != branch:
         raise McpError(-32602, f"branch names collide after slugging: {existing.get('branch')} and {branch}")
     if existing and Path(str(existing["path"])).exists():
-        resolve_branch_and_worktree(config, registry, branch, cwd, for_start=True)
+        resolve_start_target(config, registry, branch, cwd)
         data = {
             "created": False,
             "branch": existing["branch"],
@@ -790,7 +790,7 @@ def tool_up(arguments: dict[str, Any]) -> dict[str, Any]:
     cwd = cwd_from(arguments)
     config, registry = load_project(cwd)
     branch_arg = string_argument(arguments, "branch")
-    branch, worktree = resolve_branch_and_worktree(config, registry, branch_arg, cwd, for_start=True)
+    branch, worktree, implicit = resolve_start_target(config, registry, branch_arg, cwd)
     services = normalize_services(arguments.get("services"))
     profile_name = string_argument(arguments, "profile")
     extra_env: dict[str, str] = {}
@@ -800,7 +800,7 @@ def tool_up(arguments: dict[str, Any]) -> dict[str, Any]:
             raise McpError(-32602, f"unknown profile: {profile_name}")
         services = services or list(profile.services)
         extra_env = dict(profile.env)
-    messages = start_services(config, action_registry(config, registry), branch, worktree, services, extra_env)
+    messages = start_services(config, action_registry(config, registry), branch, worktree, services, extra_env, implicit=implicit)
     return tool_result({"branch": branch, "worktree": str(worktree), "profile": profile_name, "services": services, "messages": messages})
 
 

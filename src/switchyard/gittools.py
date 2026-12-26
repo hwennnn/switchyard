@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from .config import ProjectConfig
@@ -93,31 +94,89 @@ def _exact_worktree(config: ProjectConfig, registry: Registry, branch: str) -> d
     return record
 
 
-def resolve_branch_and_worktree(
-    config: ProjectConfig, registry: Registry, branch: str | None, cwd: Path, *, for_start: bool = False
-) -> tuple[str, Path]:
+@dataclass(frozen=True)
+class ImplicitCheckout:
+    project: Path
+    directory_id: tuple[int, int]
+    checkout: Path | None
+    common: Path | None
+    head: str | None
+
+    @classmethod
+    def capture(cls, project: Path) -> ImplicitCheckout:
+        # The configured project may be below the Git root. Keep its cwd
+        # separate from the checkout, and never use a display slug as proof.
+        stat = project.stat()
+        directory_id = (stat.st_dev, stat.st_ino)
+        common = _git_common_dir(project)
+        if common is None:
+            return cls(project, directory_id, None, None, None)
+        checkout = repo_root(project)
+        ref = run(["git", "symbolic-ref", "--quiet", "HEAD"], cwd=project, check=False)
+        if ref.returncode == 0 and ref.stdout.startswith("refs/heads/"):
+            head = ref.stdout.rstrip("\n")
+        elif ref.returncode == 1:
+            commit = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=project, check=False)
+            if commit.returncode or not commit.stdout.strip():
+                raise GitError(f"cannot verify detached HEAD at {project}")
+            head = commit.stdout.strip()
+        else:
+            raise GitError(f"cannot verify HEAD at {project}")
+        return cls(project, directory_id, checkout, common, head)
+
+    def label(self) -> str:
+        if self.head is None:
+            return "current"
+        if self.head.startswith("refs/heads/"):
+            return self.head.removeprefix("refs/heads/")
+        short = run(["git", "rev-parse", "--short", self.head], cwd=self.project, check=False)
+        if short.returncode or not short.stdout.strip():
+            raise GitError(f"cannot abbreviate detached HEAD at {self.project}")
+        return short.stdout.strip()
+
+
+def _selected_worktree(
+    config: ProjectConfig, registry: Registry, branch: str | None, cwd: Path,
+) -> tuple[str, Path] | None:
     if branch is not None:
         if not branch.strip():
             raise ValueError("branch must not be blank")
         record = _exact_worktree(config, registry, branch)
         path = Path(record["path"]) if record else registry.default_worktree_path(config, branch)
-    else:
-        registered = registry.find_worktree_containing(cwd)
-        if registered and Path(registered[0]["root"]).resolve() == config.root:
-            record = registered[1]
-            branch, path = record["branch"], Path(record["path"])
-        else:
-            try:
-                branch = current_branch(config.root)
-            except GitError:
-                branch = "current"
-            # Omission selects this checkout, never another directory with a matching slug.
-            _exact_worktree(config, registry, branch)
-            return branch, config.root
-    path = path.resolve()
-    if for_start:
-        verify_start_target(config.root, path, branch)
-    return branch, path
+        return branch, path.resolve()
+    registered = registry.find_worktree_containing(cwd)
+    if registered and Path(registered[0]["root"]).resolve() == config.root:
+        record = registered[1]
+        return record["branch"], Path(record["path"]).resolve()
+    return None
+
+
+def resolve_start_target(
+    config: ProjectConfig, registry: Registry, branch: str | None, cwd: Path,
+) -> tuple[str, Path, ImplicitCheckout | None]:
+    selected = _selected_worktree(config, registry, branch, cwd)
+    if selected is not None:
+        name, path = selected
+        verify_start_target(config.root, path, name)
+        return name, path, None
+    checkout = ImplicitCheckout.capture(config.root)
+    name = checkout.label()
+    _exact_worktree(config, registry, name)
+    return name, config.root, checkout
+
+
+def resolve_branch_and_worktree(
+    config: ProjectConfig, registry: Registry, branch: str | None, cwd: Path,
+) -> tuple[str, Path]:
+    selected = _selected_worktree(config, registry, branch, cwd)
+    if selected is not None:
+        return selected
+    try:
+        name = current_branch(config.root)
+    except GitError:
+        name = "current"
+    _exact_worktree(config, registry, name)
+    return name, config.root
 
 
 def create_project_worktree(

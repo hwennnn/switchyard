@@ -23,6 +23,7 @@ from .gittools import (
     create_project_worktree,
     repo_root,
     resolve_branch_and_worktree,
+    resolve_start_target,
     status_short,
 )
 from .mcp import serve_mcp
@@ -258,9 +259,9 @@ def cmd_list(args: argparse.Namespace) -> int:
 def cmd_up(args: argparse.Namespace) -> int:
     try:
         config, registry = load_project_config(Path.cwd())
-        branch, worktree = resolve_branch_and_worktree(config, registry, args.branch, Path.cwd(), for_start=True)
+        branch, worktree, implicit = resolve_start_target(config, registry, args.branch, Path.cwd())
         services, extra_env = profile_selection(config, args.profile, args.services)
-        messages = start_services(config, registry, branch, worktree, services, extra_env)
+        messages = start_services(config, registry, branch, worktree, services, extra_env, implicit=implicit)
     except Exception as exc:
         return fail_output(args, str(exc))
     if args.json:

@@ -1597,6 +1597,80 @@ port = 8000
                     self.assertIn("collide", self.run_json("create", "feature-demo", code=1)["error"])
                     create.assert_called_once()
 
+    def test_implicit_launch_tracks_containing_checkout(self):
+        from switchyard import mcp
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            repo = base / "repo"
+            app = repo / "app"
+            app.mkdir(parents=True)
+            self.write_config(app)
+            self.write_config(repo)
+            self.enterContext(patch.dict(os.environ, {"SWITCHYARD_HOME": str(base / "state")}))
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.com", *args],
+                    cwd=repo, capture_output=True, text=True, check=True,
+                ).stdout.strip()
+
+            def reached(argv, log, env, cwd):
+                log.close()
+                raise RuntimeError("reached service spawn")
+
+            def check(root, change=None, *, registered=False):
+                for interface in ("cli", "mcp"):
+                    with self.subTest(root=root.name, interface=interface, change=change), chdir(root):
+                        if change:
+                            git("-C", str(root), "switch", *change[0])
+
+                        def wait(config, registry):
+                            if change:
+                                git("-C", str(root), "switch", *change[1])
+                            return "ok"
+
+                        with (
+                            patch("switchyard.runtime.ensure_proxy", side_effect=wait) as proxy,
+                            patch("switchyard.runtime._launch", side_effect=reached) as launch,
+                        ):
+                            if interface == "cli":
+                                error = self.run_json("up", code=1)["error"]
+                            else:
+                                with self.assertRaises(RuntimeError) as raised:
+                                    mcp.tool_up({})
+                                error = str(raised.exception)
+                            proxy.assert_called_once()
+                            if change:
+                                launch.assert_not_called()
+                                self.assertIn("not on branch" if registered else "changed", error)
+                            else:
+                                self.assertEqual(error, "reached service spawn")
+                                self.assertEqual(launch.call_args.args[3], root)
+
+            check(app)  # No Git metadata.
+            git("init", "-b", "main")
+            git("commit", "--allow-empty", "-m", "one")
+            first = git("rev-parse", "HEAD")
+            git("branch", "other")
+            git("commit", "--allow-empty", "-m", "two")
+            second = git("rev-parse", "HEAD")
+            check(app)
+            check(app, (["main"], ["other"]))
+            git("switch", "--detach", first)
+            check(repo)
+            check(app)
+            check(repo, (["--detach", first], ["--detach", second]))
+            check(repo, (["--detach", first], ["other"]))
+
+            tree = base / "registered"
+            git("worktree", "add", "-b", "registered", str(tree))
+            self.write_config(tree)
+            Registry().upsert_worktree(load_config(repo / "switchyard.toml"), "registered", tree)
+            with patch.object(mcp, "SERVER_ROOT", repo), patch.object(mcp, "SERVER_CWD", tree):
+                check(tree)
+                check(tree, (["registered"], ["--detach", first]), registered=True)
+
     def test_git_starts_verify_checkout_root_repository_and_branch(self) -> None:
         with tempfile.TemporaryDirectory() as temp, chdir(Path(temp)):
             root = Path.cwd() / "repo"

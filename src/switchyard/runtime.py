@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .config import ProjectConfig, ServiceConfig
 from .envsync import env_source_warnings
-from .gittools import verify_start_target
+from .gittools import GitError, ImplicitCheckout, verify_start_target
 from .registry import Registry
 from .utils import (
     child_pythonpath,
@@ -450,11 +450,12 @@ def start_services(
     worktree: Path,
     selected: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    *, implicit: ImplicitCheckout | None = None,
 ) -> list[str]:
     validate_services(selected)
     with registry.exclusive_project_lock(config.root):
         registry.check_branch(config.root, branch)
-        return _start_services_locked(config, registry, branch, worktree, selected, extra_env)
+        return _start_services_locked(config, registry, branch, worktree, selected, extra_env, implicit=implicit)
 
 
 def _start_services_locked(
@@ -464,6 +465,7 @@ def _start_services_locked(
     worktree: Path,
     selected: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    *, implicit: ImplicitCheckout | None = None,
 ) -> list[str]:
     selected_slugs = {slugify(item) for item in selected} if selected else set(config.services)
     unknown = sorted(selected_slugs - set(config.services))
@@ -474,12 +476,12 @@ def _start_services_locked(
     # Different projects share the same TCP namespace. Keep the allocation
     # snapshot locked until every launched child has a published reservation.
     with registry.exclusive_lock("ports"):
-        return [proxy_message, *_launch_services(config, registry, branch, worktree, selected_slugs, extra_env)]
+        return [proxy_message, *_launch_services(config, registry, branch, worktree, selected_slugs, extra_env, implicit)]
 
 
 def _launch_services(
     config: ProjectConfig, registry: Registry, branch: str, worktree: Path,
-    selected_slugs: set[str], extra_env: dict[str, str] | None,
+    selected_slugs: set[str], extra_env: dict[str, str] | None, implicit: ImplicitCheckout | None,
 ) -> list[str]:
     messages: list[str] = []
     allocated: dict[str, int] = {}
@@ -565,7 +567,10 @@ def _launch_services(
 
         # The checkout may have changed during lock acquisition, proxy startup
         # or an earlier service launch in the same batch.
-        verify_start_target(config.root, worktree, branch)
+        if implicit is None:
+            verify_start_target(config.root, worktree, branch)
+        elif worktree != config.root or ImplicitCheckout.capture(worktree) != implicit:
+            raise GitError(f"checkout changed during startup at {worktree}; retry from the intended checkout")
         with _launch(command_argv(command), private_write_binary(log_path), env, worktree) as child:
             record = build_service_record(config, service, branch, worktree, port, command, log_path, child["pid"])
             registry.upsert_service(config, {**record, **child})
