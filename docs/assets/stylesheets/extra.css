@@ -157,8 +157,8 @@ body[data-md-color-scheme] {
 /* The two rails flank the same article at every guide URL. */
 .md-main__inner:has(#drawer) {
   display: grid;
-  grid-template-columns: 12rem minmax(0, 44rem) 13rem;
-  gap: 3.5rem;
+  grid-template-columns: 13rem minmax(0, 44rem) 13rem;
+  gap: 3rem;
   align-items: start;
   margin: 3rem auto 5rem;
 }
@@ -259,7 +259,7 @@ body[data-md-color-scheme] {
 #drawer a { padding-block: .78rem }
 html:has(#drawer[open]) { overflow: hidden }
 @media (max-width: 78em) {
-  .md-main__inner:has(#drawer) { gap: 2rem; grid-template-columns: 12rem minmax(0, 1fr) 12rem }
+  .md-main__inner:has(#drawer) { gap: 1.5rem; grid-template-columns: 13rem minmax(0, 1fr) 12rem }
 }
 .md-main { container-type: inline-size }
 @container (max-width: 65rem) {
@@ -364,7 +364,7 @@ html:has(#drawer[open]) { overflow: hidden }
 }
 .language-json::before { content: "JSON · Example" }
 .language-toml::before { content: "TOML" }
-.steps .language-text::before { content: "Codex prompt" }
+.steps .language-text::before { content: "Agent prompt" }
 .language-sh pre::before {
   content: "$";
   position: absolute;
@@ -466,6 +466,37 @@ html:has(#drawer[open]) { overflow: hidden }
   color: var(--muted);
   letter-spacing: 0;
 }
+.route-request:not([hidden]), .route-result:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .7rem 1.25rem;
+  margin-top: 1rem;
+}
+.route-request samp { font: clamp(.75rem, 3.5cqi, .84rem)/1.6 var(--md-code-font-family); overflow-wrap: anywhere }
+.route-request b, .route-result strong { color: var(--accent) }
+.route-buttons { display: flex; flex-wrap: wrap; gap: .45rem }
+.route-buttons button {
+  border: 1px solid var(--line);
+  border-radius: .35rem;
+  padding: .5rem .85rem;
+  min-height: 2.65rem;
+  font: 600 .88rem var(--md-text-font-family);
+  background: var(--paper);
+}
+.route-buttons button:is(:hover, :focus-visible) { border-color: var(--accent) }
+.route-buttons button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink) }
+.route-buttons button:disabled { color: var(--muted); border-style: dashed; cursor: default }
+.route-result [role=status] { width: 100%; font-size: .94rem; color: var(--muted) }
+.route-result strong { margin-right: .5rem; font: 700 .9rem var(--md-code-font-family) }
+.routing[data-selected="search"] :is(.route-request b, .route-result strong) { color: var(--orange) }
+.routing[data-selected="login"] path.to-search, .routing[data-selected="search"] path.to-login { color: var(--line) }
+.routing[data-selected="login"] .destinations .to-login::before,
+.routing[data-selected="search"] .destinations .to-search::before { background: currentColor }
+.routing.login-stopped .to-login { color: var(--muted) }
+.routing.login-stopped path.to-login { stroke-dasharray: 6 9 }
+.routing.login-stopped .to-login strong { text-decoration: line-through }
+.routing.login-stopped[data-selected="login"] .route-result strong { color: var(--orange) }
 .junction { display: grid; grid-template-columns: 9rem 1fr 19rem; align-items: center; margin-top: .75rem }
 .dispatcher { text-align: center; display: grid; justify-items: center; font-size: 1rem }
 .dispatcher svg { color: var(--ink) }

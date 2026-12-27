@@ -2,6 +2,9 @@
 {% set landing = page and page.is_homepage %}
 {% block extrahead %}
   <script defer src="{{ 'assets/site.js' | url }}"></script>
+  {% if page and page.url == 'ARCHITECTURE/' %}
+    <script type="module" src="{{ 'assets/routing.js' | url }}"></script>
+  {% endif %}
 {% endblock %}
 {% block header %}
 <header class="md-header" data-md-component="header">

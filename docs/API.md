@@ -271,15 +271,18 @@ only human stderr when they can represent the error safely:
 
 [Resources](#mcp-resources) · [Prompts](#mcp-prompts) · [Tools](#mcp-tools)
 
-A client can launch `switchyard mcp` in the project to exchange
-newline-delimited JSON-RPC over stdio. To configure Codex, preview the
-change first and follow the [connection guide](MCP.md#codex).
+An MCP client launches `switchyard mcp` in the project and exchanges
+newline-delimited JSON-RPC over stdio. See [Connect with MCP](MCP.md)
+for client settings and a read-only check. If your client launches outside
+the project, use a [registered alias](MCP.md#project-aliases).
+
+The [Codex installer](MCP.md#codex) can preview its changes first.
 
 ```sh
 switchyard mcp install --dry-run --json
 ```
 
-The generated arguments use the registered alias in place of `name`.
+The generated Codex arguments use the registered alias in place of `name`.
 
 ```toml
 args = ["mcp", "--project", "name"]
@@ -448,8 +451,9 @@ Atlas project root in the demo.
 SWITCHYARD_HOME="$PWD/../state" switchyard status --json
 ```
 
-MCP setup preserves `SWITCHYARD_HOME` in generated client config when it is set
-during setup.
+The Codex installer preserves `SWITCHYARD_HOME` when it is set during setup.
+For other clients, pass the same value to the server process so it can
+find the same [project aliases](MCP.md#project-aliases).
 
 ### Compatibility Fixtures
 

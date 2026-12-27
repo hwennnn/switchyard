@@ -98,6 +98,9 @@ switchyard logs web --branch feature/search --json
 Expect `Login`, then `Search`. In each log, check for a 200 response
 to the matching path only.
 
+[How it works](../ARCHITECTURE.md) lets you reverse the startup order
+and trace a request without changing your running demo.
+
 ## Stop the demo
 
 In the demo shell, stop Login first. Confirm Search still responds with

@@ -47,7 +47,7 @@ not_in_nav: |
 nav:
   - Docs: docs/index.md
   - Quickstart: docs/quickstart.md
-  - Connect Codex: MCP.md
+  - Connect with MCP: MCP.md
   - Inspect a branch: AGENT_INTERFACE.md
-  - How routing works: ARCHITECTURE.md
+  - How it works: ARCHITECTURE.md
   - API reference: API.md
