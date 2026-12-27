@@ -29,6 +29,8 @@ plugins:
   - search:
       # The English stop-word filter drops CLI commands such as "where".
       pipeline: []
+hooks:
+  - docs/.hooks/stylesheet.py
 extra_css:
   - assets/stylesheets/extra.css
 markdown_extensions:
