@@ -17,9 +17,9 @@ its own local URL and records which process and log file belong to it.
 
     Install Switchyard and preview a project.
 
-- [Connect Codex](../MCP.md#codex)
+- [Connect with MCP](../MCP.md)
 
-    Preview the MCP setup and read your first project brief.
+    Let your agent read the project brief over stdio.
 
 - [Inspect a branch](../AGENT_INTERFACE.md#best-commands-for-agents)
 
@@ -38,9 +38,9 @@ its own local URL and records which process and log file belong to it.
 
     Set preferred ports, profiles and environment files.
 
-- [How routing works](../ARCHITECTURE.md)
+- [How it works](../ARCHITECTURE.md)
 
-    Follow a request from the local proxy to a worktree.
+    Swap the startup order and see how each URL finds the right branch.
 
 </section>
 </div>

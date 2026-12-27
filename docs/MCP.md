@@ -1,13 +1,63 @@
-# Connect Codex *with MCP* {#switchyard-mcp}
+# Connect *with MCP* {#switchyard-mcp}
 
-Connect Codex to a trusted checkout. Preview the config, install it and
-verify the connection without starting a service.
+Any agent that supports local MCP over **stdio** can ask Switchyard which
+services are running on a branch and where to reach them. You can test
+the connection before you start a service.
 
-## Set up the connection {#codex}
+## Local setup {#direct-stdio-launch}
 
-[Install Switchyard](docs/quickstart.md#install) and start in a checkout with a reviewed
-`switchyard.toml`. Use a persistent checkout and state directory. These examples
-use the Atlas project with a `web` service.
+[Install Switchyard](docs/quickstart.md#install) and open a trusted project
+with a reviewed `switchyard.toml`. If you use Codex, its
+[installer](#codex) can fill in the settings for you.
+
+<div class="steps" markdown>
+<section markdown>
+
+### Add a local server
+
+In your agent’s MCP settings, name the server `switchyard` and select
+**stdio**. Enter these two fields using your client’s configuration format.
+
+```json
+{
+  "command": "switchyard",
+  "args": ["mcp"]
+}
+```
+
+For a single command field, use `switchyard mcp`. The agent starts the
+process in your project and exchanges messages over its standard input
+and output. Switchyard has no MCP URL for HTTP-only clients.
+
+If the client starts outside the checkout, use a [project alias](#project-aliases).
+Keep approval enabled for [actions that change local state](#safety).
+
+</section>
+<section markdown>
+
+### Verify the connection
+
+Start a new agent session and ask for a read-only check.
+
+```txt
+Read switchyard://project/brief using Switchyard.
+If resources are unavailable, call switchyard_brief with {}.
+Report project, configured_services and services. Make no changes.
+```
+
+In the [Quickstart](docs/quickstart.md#run-two-worktrees) project, expect
+`project` to be `atlas` and `configured_services` to include `web`. An empty
+`services` array is normal before the first start. Read
+`switchyard://project/doctor` to check setup, or
+[look up a running service](AGENT_INTERFACE.md#mcp-tool-order).
+
+</section>
+</div>
+
+## Codex installer {#codex}
+
+For Codex, Switchyard can write the server entry for you. Run these
+commands from a persistent checkout with a stable Switchyard home.
 
 <div class="steps" markdown>
 <section markdown>
@@ -48,60 +98,39 @@ Find the alias in `projects`. Check that `root` points to your checkout.
 A `status` of `ok` confirms only that `switchyard.toml` exists there.
 Run `switchyard doctor --json` in the checkout to check its contents.
 
-</section>
-<section markdown>
-
-### Verify the connection
-
-Open a new Codex session with the updated config and ask it to read the brief.
-
-```txt
-Read switchyard://project/brief using Switchyard.
-If resources are unavailable, call switchyard_brief with {}.
-Report project, configured_services and services. Make no changes.
-```
-
-For Atlas, expect `project` to be `atlas` and `configured_services` to include
-`web`. An empty `services` array is normal before the first start. Read
-`switchyard://project/doctor` to check setup, or [look up a running service](AGENT_INTERFACE.md#mcp-tool-order).
+Open a new Codex session and [verify the connection](#verify-the-connection).
 
 </section>
 </div>
 
-## Direct stdio launch
-
-A client that starts in the checkout can run this command directly.
-
-```sh
-switchyard mcp
-```
-
-It waits for newline-delimited JSON-RPC on stdin and replies on stdout.
-There is no network listener or Codex config update. Codex launches its own
-process from the installed block, so you can skip this command after install.
-
 ## Project aliases
 
-To keep several projects separate, give each a distinct alias.
-For manual setup in Atlas, generate the TOML in that checkout.
+An alias lets a client launch Switchyard from anywhere and still find
+the right project. Register a distinct name from each checkout you
+want to keep. For example, run this inside Atlas.
 
 ```sh
 switchyard mcp config --name switchyard-atlas
 ```
 
-This **registers the alias** and prints the block without editing Codex.
-For the default name, `switchyard mcp config --json` also registers the
-alias and returns launch details. Only use `--force` if you intend to repoint
-an existing alias. The client can start outside the checkout
-using just the alias.
+This **registers the alias** and prints a Codex TOML block without editing
+any client configuration. For any stdio client, use these launch fields.
 
-```toml
-args = ["mcp", "--project", "switchyard-atlas"]
+```json
+{
+  "command": "switchyard",
+  "args": ["mcp", "--project", "switchyard-atlas"]
+}
 ```
 
-If you set `SWITCHYARD_HOME`, keep the generated environment table
-(`[mcp_servers.name.env]`, where `name` is the alias). Compare `home` and `state_path`
-from `switchyard mcp projects --json` if the client cannot find the alias.
+For the default name, `switchyard mcp config --json` also registers the alias
+and returns launch details. Only use `--force` if you intend to repoint an
+existing alias.
+
+If you set `SWITCHYARD_HOME`, give the server process the same value in
+your client. In Codex, keep the generated `[mcp_servers.name.env]` table,
+where `name` is the alias. Compare `home` and `state_path` from
+`switchyard mcp projects --json` if the client cannot find the alias.
 
 ## Worktrees
 
@@ -112,7 +141,12 @@ the worktree belongs to the selected project.
 
 ## Launch fallback and diagnostics
 
-Switchyard avoids project-local executables. If it cannot find an external
+If your agent cannot start the server, check that it can find `switchyard`
+on its own `PATH`. If you run `switchyard mcp` by hand, a quiet terminal
+is expected. The server waits for newline-delimited JSON-RPC on stdin
+and replies on stdout.
+
+The Codex configuration helper avoids project-local executables. If it cannot find an external
 `switchyard`, it can use the current Python interpreter with
 `-m switchyard mcp --project switchyard-atlas`. If the interpreter is also
 project-local, make sure `switchyard` is on the client's path.
@@ -124,7 +158,7 @@ switchyard mcp smoke --json
 Run this from a configured project to test setup in temporary Switchyard
 and Codex homes. It checks the preview, installs a temporary block and
 reads the brief from outside the project. A pass verifies that temporary
-setup. Repeat step 3 to verify your own client.
+setup. [Verify the connection](#verify-the-connection) in your own client too.
 
 ## Resources
 

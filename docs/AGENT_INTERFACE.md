@@ -143,7 +143,7 @@ switchyard list --json
 
 ## MCP Server
 
-Follow the [MCP guide](MCP.md#codex) to connect Codex. For an existing
+Follow [Connect with MCP](MCP.md) to set up a local stdio client. For an existing
 connection, start with `switchyard://project/brief` or call
 `switchyard_brief` with `{}`. Check the project and branch before acting.
 A registered worktree uses the parent project config and defaults to its own branch.
@@ -154,16 +154,16 @@ A registered worktree uses the parent project config and defaults to its own bra
 
 **Diagnose a setup error**
 
-Run `switchyard mcp smoke --json` to test a temporary installation.
-For an existing connection, compare `home` and `state_path` from
-`switchyard mcp projects --json` with the client's `SWITCHYARD_HOME`
-in the generated `[mcp_servers.name.env]` table for that alias.
+Check that your client can find `switchyard` and launches it in the project.
+For clients that start elsewhere, use a [project alias](MCP.md#project-aliases).
+`switchyard mcp config --json` registers the default alias and returns launch
+details. Compare `home` and `state_path` from `switchyard mcp projects --json`
+with the client's `SWITCHYARD_HOME`. Avoid adding an absolute project path or `--cwd`.
 
-Use `switchyard mcp install --dry-run --json` to inspect the launch command.
-It can fall back to the current Python interpreter. Avoid adding an
-absolute project path or `--cwd`. For manual setup, `switchyard mcp config --json`
-registers the default alias and returns the TOML. See the [tool list](API.md#mcp-tools)
-for actions that require approval.
+For [Codex](MCP.md#codex), use `switchyard mcp install --dry-run --json`
+to inspect the launch command and any `[mcp_servers.name.env]` table.
+The command can fall back to the current Python interpreter.
+`switchyard mcp smoke --json` tests a temporary Codex configuration.
 
 ## Codex Skill
 

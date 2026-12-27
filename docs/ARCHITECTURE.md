@@ -1,10 +1,18 @@
-# Architecture
+# How it *works* {#architecture}
 
-One HTTP proxy serves both Atlas worktrees. The request’s Host header tells
-Switchyard which `web` process should receive it.
+Two branches of Atlas run the same web app. Both URLs use port **7331**.
+How does a request for `/` reach the right copy? One local HTTP proxy
+listens on 7331 and uses the hostname to choose a server.
 
 <figure class="routing" aria-label="Atlas HTTP routing example">
-<figcaption>Atlas <em>routes</em> <span>Example · HTTP</span></figcaption>
+<figcaption>Atlas <em>routes</em> <span>HTTP simulation</span></figcaption>
+<div class="route-request" hidden>
+<div class="route-buttons" role="group" aria-label="Request a branch">
+<button type="button" data-branch="login" aria-pressed="true">Login</button>
+<button type="button" data-branch="search" aria-pressed="false">Search</button>
+</div>
+<samp>GET / HTTP/1.1<br>Host: <b></b>:7331</samp>
+</div>
 <div class="junction">
 <div class="dispatcher">
 <svg viewBox="0 0 112 92" width="112" aria-hidden="true" fill="var(--paper)" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
@@ -30,125 +38,185 @@ Switchyard which `web` process should receive it.
 <div class="to-search"><strong>Search</strong> <code>127.0.0.1:41001</code><samp>web.feature-search.atlas.localhost</samp></div>
 </div>
 </div>
+<div class="route-result" hidden>
+<div role="status" aria-atomic="true"><strong></strong> <span></span></div>
+<div class="route-buttons">
+<button type="button" data-reverse>Reverse start order</button>
+<button type="button" data-stop>Stop Login</button>
+</div>
+</div>
 </figure>
 
-In the [Atlas demo](docs/quickstart.md#run-two-worktrees), both URLs use port **7331**.
-The [proxy](#local-proxy) looks up the host and receiving port in the
-[registry](#registry). It sends `web.feature-login.atlas.localhost` to
-Login on **41000** and `web.feature-search.atlas.localhost` to Search on
-**41001**. Your assigned ports may differ.
+In this example each server returns its branch label for `GET /`.
+The first server gets **41000** and the second gets **41001**.
+Reversing the start order swaps the ports, but each hostname still
+returns the same page. The simulation runs entirely in this page.
 
-## CLI
+To try it with real processes, follow [Quickstart](docs/quickstart.md#run-two-worktrees).
+That demo uses separate files at `/login` and `/search` so you can also
+tell the requests apart in the logs. Your ports may differ.
+
+## Create a worktree {#cli}
+
+A Git worktree is a directory with its own checked-out files and a shared
+repository history. Two worktrees can hold different versions of the same
+file. Both still use your computer’s network ports.
+
+```sh
+switchyard create feature/login --path ../login
+switchyard create feature/search --path ../search
+```
+
+The CLI calls [`git worktree add`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/gittools.py).
+It records the branch and directory, then links or copies the environment
+files you configured. A linked file is shared, so editing it in one worktree
+can change what the other reads.
+
+## Describe the service {#project-config}
+
+A registered worktree uses the parent project’s
+[`switchyard.toml`](API.md#switchyardtoml). Here’s the web service from Atlas.
+
+```toml
+[services.web]
+host = "127.0.0.1"
+command = "python3 -m http.server {port} --bind {host} --directory public"
+port = 41000
+```
+
+`41000` is a preference. The `{port}` placeholder is what lets the same
+command use another port. Switchyard fills in the values, splits the
+command into arguments and runs it without a shell. Put pipes, redirects
+or `&&` in a script if your service needs them.
+
+## Start two servers {#process-runner}
+
+```sh
+switchyard up feature/login web
+switchyard up feature/search web
+```
+
+Switchyard uses Python’s standard library throughout. Both `switchyard` and
+`sy` enter [`cli.py`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/cli.py),
+where `argparse` sends `up` to `cmd_up`. Follow that function into
+[`start_services`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/runtime.py).
+
+1. **Start or reuse the proxy.** Projects that share a registry can use
+   the same proxy. Its port is fixed. If another program owns 7331,
+   choose a free proxy port in the config.
+2. **Choose the app port.** [`find_free_port`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/utils.py)
+   tries the preferred port, then scans the configured range (41000–49999
+   by default). It skips reserved ports and tests whether a socket can bind.
+   A lock keeps two Switchyard launches from claiming the same port.
+3. **Launch the process.** Python’s `subprocess.Popen` runs the command in
+   that worktree with `PORT`, `HOST` and branch information in the environment.
+   Each start gets its own process session and a fresh log for stdout and stderr.
+
+## Look up a running branch {#registry}
 
 ```sh
 switchyard where web feature/login --json
 ```
 
-For a running service, compare `url` and `port` in the
-[service record](API.md#where-json). The URL uses the proxy port.
-The service listens on the assigned backend port.
+Compare these fields from the [service record](API.md#where-json) when Login starts first.
 
-Both `switchyard` and `sy` use Python's standard library `argparse`.
-The runtime has no mandatory third-party dependencies.
-
-## Project Config
-
-The [project config](API.md#switchyardtoml) supplies the inputs to startup.
-A registered worktree uses the parent project's `switchyard.toml`.
-
-- Project name.
-- Env files to link or copy.
-- Proxy host/port/TLD.
-- Port allocation range.
-- Services, commands and optional profiles.
-
-Service commands are parsed with shell-like quoting and executed without a
-shell. Put pipes, redirects, `&&`, or other shell behavior in a script and call
-that script from `command`.
-
-## Registry
-
-By default Switchyard stores its registry here.
-
-```txt
-~/.switchyard/state.json
+```json
+{
+  "branch": "feature/login",
+  "service": "web",
+  "url": "http://web.feature-login.atlas.localhost:7331",
+  "port": 41000
+}
 ```
 
-The registry tracks the following state.
+The browser uses `url`. The proxy connects to `port`. Look at
+`service_hostname` in `runtime.py`. It turns `feature/login` into
+`feature-login` and joins the service, branch, project and domain.
+The backend port never enters the name, so changing it leaves the URL intact.
 
-- Project roots and MCP aliases.
-- Worktree paths.
-- Service PIDs and process identities.
-- Dynamic ports.
-- Stable hostnames.
-- Log paths.
-- Proxy PIDs.
-- Canonical checkout forwarders.
+The [registry](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/registry.py)
+stores the worktree, log path, process ID and process identity. It lives
+in `~/.switchyard/state.json` or under `SWITCHYARD_HOME` if you set it.
 
-With `SWITCHYARD_HOME` set, look for `state.json` there. A recorded PID
-alone cannot establish ownership. Use [status](API.md#status-json) to
-distinguish running and stale records.
+Operating systems reuse process IDs. Switchyard checks the process group
+and start time before trusting a record. That tells you whether the
+recorded process is still running. [Status](API.md#status-json) flags stale
+records. An HTTP request tells you whether the app is ready to serve traffic.
 
-## Process Runner
+## Follow an HTTP request {#local-proxy}
 
-When both Atlas worktrees request 41000, the first can take it if free.
-The second gets another available port. `switchyard up` launches each
-service in its worktree with the following settings.
+With Login running on 41000, the browser sends this request to the proxy on 7331.
 
-- `start_new_session=True`, so each service starts in a separate session.
-- stdout and stderr written to a fresh service log on each managed start.
-- Dynamic `PORT` and Switchyard metadata env vars.
-
-`down` checks recorded process identity and stops the managed
-process group. It removes an associated checkout first. It leaves the
-shared proxy running. Only its owner should [stop the proxy](docs/quickstart.md#stop-the-demo)
-once all users are done.
-If a stop fails, inspect the [target outcomes](API.md#failed-stops).
-
-## Local Proxy
-
-The built-in proxy listens on one local port, usually `127.0.0.1:7331`.
-
-Unlike a service’s preferred port, this port is fixed. If another listener
-owns it, choose a free proxy port before starting. A healthy managed proxy
-can serve several projects sharing the same registry.
-
-The proxy uses the receiving proxy port and the Host header to select a runtime.
-For example, on port 7331 an incoming request might route as follows.
-
-```txt
-web.feature-login.atlas.localhost:7331 -> 127.0.0.1:41000
+```http
+GET / HTTP/1.1
+Host: web.feature-login.atlas.localhost:7331
 ```
 
-Use the returned URL and check these limits when diagnosing a request.
+Open [`proxy.py`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/proxy.py)
+and start at `SwitchyardProxyHandler._handle`. The key line is
 
-- The proxy serves HTTP without TLS or full WebSocket support.
-- Ambiguous routes fail closed. If multiple runtimes match the same host
-  on the same proxy port, the proxy returns HTTP 502. Compare their `where` results and choose
-  distinct project or branch slugs.
-- Uploads with a `Transfer-Encoding` header currently receive HTTP 501.
-  For a known-size body, send a `Content-Length` instead.
-
-## Canonical Checkout
-
-Some clients require a fixed port. Suppose `web` on `feature/search`
-received 41001 because `feature/login` owned 41000. Once 41000 is free,
-an approved `switchyard checkout feature/search web` can forward HTTP
-to the running search service.
-
-```txt
-127.0.0.1:41000 -> 127.0.0.1:41001
+```python
+route = registry.find_route(host, self.server.server_port)
 ```
 
-If the port is still occupied, Switchyard skips the mapping. Check the
-command messages and the [`checkout` field](API.md#where-json) before use.
+1. **Find the destination.** `Host` supplies the hostname. The receiving
+   socket supplies the proxy port. [`find_route`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/registry.py)
+   needs exactly one matching live record. If two running services share
+   the same hostname and proxy port, the proxy returns **502**. Compare
+   their `where` results and choose distinct project or branch names.
+2. **Open a second connection.** `_Forwarder._forward` connects to
+   `127.0.0.1:41000` and rechecks the recorded process before sending the
+   request. It keeps the method and path, sets `Host` to the backend address
+   and carries the original host in `X-Forwarded-Host`.
+3. **Return the response.** The proxy reads the server’s status and headers,
+   then streams the body back to the browser. The browser stays on the
+   original URL.
 
-Managed checkout forwarders check the recorded backend process identity
-before and after connecting. A failed identity check returns HTTP 502.
-These checks cannot prove which process owns the listening socket. If the
-original process stays alive but releases its port, another listener can
-receive requests. Stop using the mapping and verify the listener before
-sending more traffic.
+When Login stops, the proxy still listens on 7331, but the Login
+hostname has no route. The proxy returns **502** for Login
+while Search continues to serve requests. In the real demo, [`down`](docs/quickstart.md#stop-the-demo)
+removes any associated checkout and stops the managed process group.
+If a stop fails, check the [outcome for each target](API.md#failed-stops).
+Only the proxy’s owner should stop it once everyone is finished.
+
+The built-in proxy supports HTTP without TLS or full WebSocket support.
+Uploads with `Transfer-Encoding` receive **501**. For a known-size body,
+send `Content-Length` instead.
+
+## When a client needs a fixed port {#canonical-checkout}
+
+Suppose Search is running on 41001, but a client always connects to
+41000. Once Login has stopped and 41000 is free, an approved
+`switchyard checkout feature/search web` can start a forwarder.
+
+```txt
+127.0.0.1:41000 → 127.0.0.1:41001
+```
+
+Look for `FixedTargetProxyHandler` in [`proxy.py`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/proxy.py).
+It uses the destination chosen at checkout and shares the same HTTP
+forwarding code. If the port is occupied, Switchyard skips the mapping.
+Check the [`checkout` field](API.md#where-json) before using it.
+
+Managed forwarders check the recorded process before and after connecting.
+A failed check returns **502**. A live process can still release its socket
+and another program can take that port. If that happens, stop using the
+mapping and verify the listener before sending more traffic.
+
+## How agents find a branch
+
+An agent can [read a project brief](AGENT_INTERFACE.md#best-commands-for-agents)
+and call `switchyard_where`. The [MCP server](MCP.md) receives
+JSON-RPC messages over standard input and output. Compare `tool_where`
+in [`mcp.py`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/mcp.py)
+with `cmd_where` in [`cli.py`](https://github.com/hwennnn/switchyard/blob/main/src/switchyard/cli.py).
+Both look up the same service and check the same process identity.
+
+### MCP Compatibility
+
+`scripts/release_check.py` replays the JSON-RPC streams in
+`tests/fixtures/mcp_*.jsonl` against the stdio server to check tools,
+resources, prompts and read-only behavior.
 
 ## Adapter Roadmap
 
@@ -159,11 +227,3 @@ These are proposed integrations. The built-in proxy handles HTTP today.
 - Docker Compose adapter for container stacks.
 - process-compose or Overmind adapter for advanced process supervision.
 - `socat` adapter for raw TCP canonical port checkout.
-
-## MCP Compatibility
-
-The [MCP server](MCP.md#codex) exposes the same local runtime over stdio.
-MCP client compatibility fixtures live in `tests/fixtures/mcp_*.jsonl`.
-`scripts/release_check.py` replays those JSON-RPC request streams against the
-stdio server so tools, resources, prompts, validation errors, and read-only
-state behavior stay compatible as the server evolves.
