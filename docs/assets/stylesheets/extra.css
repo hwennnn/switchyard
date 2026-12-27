@@ -85,7 +85,9 @@ body[data-md-color-scheme] {
   --md-code-fg-color: var(--ink);
   --md-code-bg-color: color-mix(in srgb, var(--accent) 8%, var(--paper));
 }
-.yard-nav > a, .yard-nav > button, .yard-nav .md-header__button:not([hidden]) {
+/* Keep the icon centered when Material sets the checked palette label to display: block. */
+.yard-nav > a, .yard-nav > button,
+.yard-nav .md-header__option .md-header__button:not([hidden]) {
   display: inline-flex;
   min-height: 2.6rem;
   align-items: center;
