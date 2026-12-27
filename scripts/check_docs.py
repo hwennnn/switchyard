@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
@@ -11,6 +12,7 @@ class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
         self.canonical = None
+        self.stylesheets = []
         self.ids = set()
         self.links = []
         self.anchor = None
@@ -24,6 +26,8 @@ class Page(HTMLParser):
             self.ids.add(attr["id"])
         if tag == "link" and attr.get("rel") == "canonical":
             self.canonical = attr["href"]
+        if tag == "link" and attr.get("rel") == "stylesheet":
+            self.stylesheets.append(attr["href"])
         if tag == "a" and attr.get("href"):
             self.anchor = attr
             self.label = []
@@ -89,7 +93,16 @@ def check(site, base):
             errors.append(f"{source} returns a reader to the landing page via {href}")
         return target
 
+    stylesheet = "assets/stylesheets/extra.css"
+    version = sha256((site / stylesheet).read_bytes()).hexdigest()[:12]
     for route, page in pages.items():
+        source = base + (missing if route == "404.html" else route)
+        styles = [
+            urljoin(source, href) for href in page.stylesheets
+            if urlsplit(href).path.endswith(stylesheet)
+        ]
+        if styles != [f"{base}{stylesheet}?v={version}"]:
+            errors.append(f"{route or '/'} needs exactly one current theme stylesheet, got {styles}")
         if route != "404.html" and page.canonical != base + route:
             errors.append(f"{route} has wrong canonical {page.canonical}")
         if not route and "pipx install" in "".join(page.text):
